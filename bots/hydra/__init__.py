@@ -890,6 +890,37 @@ Stop Buffers (Option B per-VIX-regime, deployed 2026-04-27):
 - See docs/HYDRA_BUFFER_OPTIMIZATION.md for the 28-day Saxo study + forward-looking review triggers
 
 Version History:
+- 2026-12-01 THE 2026-10-01 CHAIN-TRUNCATION FIX HAD NEVER TAKEN EFFECT. That
+  fix (`1ab9222`) raised the Polygon pagination cap 4 -> 20 pages because
+  `limit=250` x `max_pages=4` capped the chain at exactly 1000 contracts,
+  leaving a hole in the delta ladder that aborted every entry on the 4.0d
+  floor and cost B two entire trading days (09-18, 09-30). It raised the
+  PROVIDER's default. The only production caller -
+  `BrandonHydraStrategy._brandon_get_gex_profile` - kept passing
+  `max_pages=4` explicitly, so the effective cap stayed 4 for two months and
+  the chain went on truncating: `bl` hit it on 10-16, 11-18 and 11-30.
+  Found by reading bl's 11-30 log for an unrelated question - the warning
+  said "hit the 4-page cap" while the code default and CLAUDE.md both said
+  20.
+  THE TEST WAS BLIND IN A WAY THIS FILE HAS RECORDED BEFORE. The guard,
+  `tests/test_chain_truncation_2026_10_01.py`, asserted
+  `"max_pages: int = 4," not in inspect.getsource(gp)` - the PROVIDER module
+  - under a test named `test_the_caller_default_is_no_longer_four`. Both of
+  its assertions held while production ran at 4. Confirmed by reintroducing
+  the defect: that file still reports 7 passed. A source-text assertion
+  cannot see a call site in another module, which is the same lesson as the
+  2026-09-23 source-grep finding and the 2026-11-23 "pin the WIRING" one.
+  THE OVERRIDE IS REMOVED, NOT SET TO 20. Two places deciding one cap is what
+  allowed the drift; now the provider default governs and the call site
+  carries a comment saying not to re-add an override. Pinned by
+  `tests/test_chain_truncation_caller_2026_12_01.py` (12 tests): defaults read
+  as VALUES via `inspect.signature`; the live call site read via `ast` (so the
+  new comment naming `max_pages=4` cannot be mistaken for a live override, as
+  a grep-based guard would); and the REAL runtime call captured by driving
+  `_brandon_get_gex_profile` with a spy. Mutation-verified - reintroducing
+  `max_pages=4` fails 3 of the 12, the runtime test naming the consequence
+  ("will truncate at 1000 contracts"). No behaviour changed other than the
+  cap: strike selection, the 4.0d floor and the hydration cap are untouched.
 - 2026-10-20 H's VIX HISTORY COLLAPSED 252 -> 7 DAYS WHEN `bl` WAS CREATED,
   blocking it until roughly January. `_vix_history_db` picked the FIRST
   candidate with >= 1 usable VIX close, live seat ahead of variant A. When the

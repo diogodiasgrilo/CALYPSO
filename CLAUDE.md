@@ -1688,6 +1688,34 @@ hitting it now logs `Brandon GEX chain TRUNCATED`, with
 `max_pages` again — do not loosen the 4.0δ floor, which is the guard that
 stopped bad trades being placed.
 
+> 🔴 **That fix did NOT take effect in production until 2026-12-01, and this
+> line is why it took two months to notice.** `1ab9222` raised the **provider's
+> default** 4 → 20, but the only production caller —
+> `BrandonHydraStrategy._brandon_get_gex_profile`, `brandon/strategy.py` —
+> went on passing **`max_pages=4` explicitly**, so the effective cap never
+> moved and the chain kept truncating at exactly 1000 contracts: `bl` hit it
+> on **2026-10-16, 11-18 and 11-30**. Found while reading bl's 11-30 log for
+> an unrelated question; the warning said *"hit the 4-page cap"* while both
+> the code default and this doc said 20.
+>
+> 🔑 **The regression test was blind in the precise way this repo has recorded
+> before.** `tests/test_chain_truncation_2026_10_01.py` asserted
+> `"max_pages: int = 4," not in inspect.getsource(gp)` — the **provider**
+> module — under a test *named* `test_the_caller_default_is_no_longer_four`.
+> Both its assertions were true the whole time. Verified by reintroducing the
+> defect: that file still reports **7 passed**. A source-text assertion cannot
+> see a call site in another module.
+>
+> The override is now **removed** rather than set to 20 — one cap, one place,
+> so the two cannot drift again. Pinned by
+> `tests/test_chain_truncation_caller_2026_12_01.py` (12 tests), which asserts
+> on **values** (`inspect.signature`, not source text), on the **live call
+> site** via `ast` (so the comment that now warns against re-adding
+> `max_pages=4` cannot be misread as a live override), and on the **real
+> runtime call** by driving `_brandon_get_gex_profile` with a spy. Mutation-
+> verified: reintroducing `max_pages=4` fails **3** of those tests, the
+> runtime one naming the consequence ("will truncate at 1000 contracts").
+
 > ⚠️ **Do not confuse that with `Brandon GEX hydration cap binding`, and do not
 > read its old wording literally (fixed 2026-11-23).** Until then the line said
 > e.g. *"286 candidates found, only 144 hydrated (cap=250)"* — which is

@@ -54,20 +54,42 @@ EXPIRY = __import__("datetime").date(2026, 10, 1)
 
 
 class TestTheCapIsHighEnough:
-    def test_the_caller_default_is_no_longer_four(self):
-        """4 x 250 = 1000, the exact number observed on both broken days."""
+    """These two tests check the PROVIDER's defaults, and nothing more.
+
+    They were named for "the caller" and asserted on `inspect.getsource(gp)`
+    -- this module. That is not where the production cap was decided:
+    `BrandonHydraStrategy._brandon_get_gex_profile` passed `max_pages=4`
+    explicitly, so both assertions below held while the live cap stayed at 4
+    for two months and the chain went on truncating (bl: 2026-10-16,
+    2026-11-18, 2026-11-30). Running this file against that defect still
+    gives 7 passed.
+
+    The caller is pinned in tests/test_chain_truncation_caller_2026_12_01.py,
+    by AST and by driving the real method. Do not re-add a caller claim here
+    from source text; a string search cannot see another module's call site.
+    """
+
+    def test_the_provider_wrapper_default_is_no_longer_four(self):
+        """4 x 250 = 1000, the exact number observed on both broken days.
+
+        Reads the default as a VALUE, not as source text: the old assertion
+        matched the literal string "max_pages: int = 20,", which a reformat
+        or an added trailing comment would break while behaviour was fine.
+        """
         import inspect
-        src = inspect.getsource(gp)
-        assert "max_pages: int = 4," not in src, (
-            "the caller's pagination cap is back to 4 pages = 1000 contracts, "
-            "which truncated the chain on 2 of 15 days and cost B both of them")
+        got = inspect.signature(gp.fetch_polygon_chain_with_greeks).parameters["max_pages"].default
+        assert got != 4 and got >= 20, (
+            f"the provider's pagination default is {got!r}; at 4 pages x "
+            "limit=250 the chain caps at 1000 contracts, which truncated it "
+            "on 2 of 15 days and cost B both of them")
 
     def test_twenty_pages_covers_the_observed_range(self):
         """Observed untruncated chains ran 484-652. 20 x 250 = 5000 is headroom,
         not a new guess."""
         import inspect
-        src = inspect.getsource(gp)
-        assert "max_pages: int = 20," in src
+        for fn in (gp.fetch_polygon_chain_with_greeks, gp.fetch_polygon_chain):
+            got = inspect.signature(fn).parameters["max_pages"].default
+            assert got >= 20, f"{fn.__name__} defaults max_pages={got!r}"
 
 
 class TestTruncationIsNeverSilent:

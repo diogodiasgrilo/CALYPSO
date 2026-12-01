@@ -3074,7 +3074,18 @@ class BrandonHydraStrategy(HydraStrategy):
                     underlying=self.brandon_polygon_underlying,
                     expiry=expiry_date,
                     api_key=api_key,
-                    max_pages=4,
+                    # max_pages is DELIBERATELY NOT PASSED — the provider's
+                    # default (20 pages = 5000 contracts) governs. It was
+                    # raised 4 -> 20 on 2026-10-01 because 4 x limit=250
+                    # capped the chain at exactly 1000 contracts and cost B
+                    # two entire trading days. That fix changed only the
+                    # provider default while THIS call site kept passing 4,
+                    # so the cap went on biting (bl: 2026-10-16, 11-18,
+                    # 11-30) and the regression test stayed green because it
+                    # asserted on the provider's source text, not on what the
+                    # caller actually passes. Found 2026-12-01.
+                    #
+                    # Do not re-add an override here. One cap, one place.
                     oi_threshold=50,
                     spot=spot,
                     spot_window_pct=0.05,
