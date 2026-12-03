@@ -1,14 +1,44 @@
 [Unit]
-Description=Daily CALYPSO SQLite Database Backup
+Description=Daily CALYPSO SQLite Database Backup (23:45 ET, post-settlement)
 
 [Timer]
-# Run daily at 23:00 UTC. ET equivalent shifts with DST:
-#   - 6 PM EST during winter (Nov–Mar)
-#   - 7 PM EDT during summer (Mar–Nov)
-# Both windows are after the 16:00 ET market close + HOMER's
-# 19:30 ET journal write, so the backup captures the day's final
-# state. AUD2-L1: prior comment had the DST mapping backwards.
-OnCalendar=*-*-* 23:00:00 UTC
+# ─── 2026-12-03: THE BACKUP RAN BEFORE THE DAY IT WAS BACKING UP SETTLED ───
+# This was `OnCalendar=*-*-* 23:00:00 UTC` = 18:00 EST / 19:00 EDT, and the
+# comment justified it as "after the 16:00 ET market close + HOMER's 19:30 ET
+# journal write". Both halves were wrong:
+#
+#   * HOMER moved to 23:30 ET on 2026-09-10 (see deploy/homer.timer) and this
+#     comment never followed — though HOMER is in fact irrelevant here, because
+#     the journal is a git-tracked file that HOMER commits and pushes, and this
+#     script does not copy it. Git is the journal's backup.
+#   * 0DTE SPX is PM-settled and IBKR's position feed clears HOURS after the
+#     16:00 close, so at 18:00 ET the day's record does not exist yet. The
+#     settlement write is what creates the `daily_summaries` row and fills in
+#     every entry's `realized_pnl`.
+#
+# MEASURED, by pulling the dated objects back out of GCS:
+#   gs://calypso-backups/variant_bl_backtesting_20261201.db (written 23:01 UTC
+#   = 18:01 ET on 2026-12-01) held MAX(date)=2026-11-30. The 2026-12-01 summary
+#   row was ABSENT and all 4 of that day's entries had realized_pnl NULL, while
+#   the live DB has the row at +$615.10. Variant b: same, +$1,610.70 missing.
+#   So the backup named for a trading day did not contain that trading day.
+#
+# Settlement times from the bots' own logs (inline timestamps are ET):
+#   2026-12-01 bl 21:45  b 21:45    2026-11-30 bl 21:45  b/c 16:00
+#   worst observed across the record: 22:37 (see deploy/hermes.timer)
+# 23:45 ET clears the worst case by ~68 min, and lands after both the nightly
+# correctness audit (22:45 ET) and HOMER (23:30 ET). An overlap with HOMER is
+# harmless: every database goes through SQLite's online `.backup`, which is
+# consistent against a concurrent writer.
+#
+# ⚠️ DELIBERATELY BEFORE MIDNIGHT ET, and the schedule is ET, not UTC. The
+# object name is the TRADING DAY, computed in ET by scripts/db_backup.sh. Any
+# post-settlement ET time is already the NEXT UTC date, which is exactly why
+# this cannot stay on a UTC schedule with a UTC date: `date -u` would stamp
+# tomorrow's name on tonight's backup. Timer timezone and the script's date
+# must agree — tests/test_db_backup_timing_2026_12_03.py pins that they do,
+# along with ARGUS Check 8, which derives which date to expect from this time.
+OnCalendar=*-*-* 23:45:00 America/New_York
 Persistent=true
 
 [Install]

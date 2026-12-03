@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# CALYPSO daily backup to GCS. Invoked by db_backup.service (23:00 UTC timer).
+# CALYPSO daily backup to GCS. Invoked by db_backup.service (23:45 ET timer,
+# deliberately post-settlement — see deploy/db_backup.timer).
 #
 # Why a script file (not inline ExecStart bash): the inline unit computed the
 # date with `$(date +%%Y%%m%%d)`, but in the systemd exec context that expanded
@@ -39,7 +40,12 @@ set -uo pipefail
 
 BUCKET="gs://calypso-backups"
 DATA="/opt/calypso/data"
-DATE="$(/bin/date -u +%Y%m%d)"
+# The object name is the TRADING DAY, in ET — NOT the UTC date. The timer fires
+# at 23:45 America/New_York (post-settlement; see deploy/db_backup.timer), which
+# is already 04:45 the NEXT day in UTC, so `date -u` here would stamp tomorrow's
+# name on tonight's backup and every consumer that looks up "today's backup"
+# would miss it. Changed from `date -u` on 2026-12-03 together with the timer.
+DATE="$(TZ=America/New_York /bin/date +%Y%m%d)"
 GSUTIL="/usr/bin/gsutil"
 VENV_PY="/opt/calypso/.venv/bin/python"
 

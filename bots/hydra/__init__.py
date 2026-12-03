@@ -890,6 +890,33 @@ Stop Buffers (Option B per-VIX-regime, deployed 2026-04-27):
 - See docs/HYDRA_BUFFER_OPTIMIZATION.md for the 28-day Saxo study + forward-looking review triggers
 
 Version History:
+- 2026-12-03 TWO DISPLAY/OPERATIONS DEFECTS, BOTH FOUND FROM THE OUTSIDE.
+  (1) DASHBOARD: an entry that MADE money rendered as a LOSS. Variant G
+      2026-12-03 E#1 showed -$207.10 on its card against the bot's own
+      realized_pnl of +$202.50, while the day total above it was correct.
+      EntryCard.computeEntryPnl treated `!!close_reason` as proof of an EARLY
+      close, but the ordinary 16:00 expiry stamps close_reason='EXPIRED'
+      (strategy.py:16163/16201). The early-closed path only books a side when
+      a closing DEBIT was confirmed, and a side that expired worthless has no
+      debit -- so its $405.00 credit was dropped to $0. A $409.60 error that
+      reversed the sign. Predicate narrowed to exclude 'EXPIRED', plus a
+      per-side both-flags guard (stopped AND expired) which is the actual
+      hazard the guard exists for, so a future close_reason cannot reintroduce
+      the 2026-08-19 double-count. Verified an INSTANCE not a class: every
+      sibling (icEntryModel.resolveSide, Comparison.tsx, the backend's
+      REAL_STOPS set) already compared specific strings. Function extracted to
+      components/entries/entryPnlModel.ts to make it testable. NO trading
+      behaviour touched -- the dashboard is read-only.
+  (2) BACKUPS: db_backup ran at 23:00 UTC = 18:00 EST, BEFORE the day it was
+      backing up had settled. Proven by pulling the objects out of GCS:
+      variant_bl_backtesting_20261201.db held MAX(date)=2026-11-30, with the
+      12-01 summary row absent and 0 of 4 entries carrying realized_pnl,
+      against a live +$615.10. Moved to 23:45 ET (post-settlement; worst
+      observed settlement 22:37 ET) and the object name now computed in ET,
+      because any post-settlement ET time is already the NEXT UTC date and
+      `date -u` would have stamped tomorrow's name on tonight's backup. ARGUS
+      Check 8 derives its due time from the timer's own hour so the two cannot
+      drift. Nothing on disk was ever wrong -- this was a restore-time hole.
 - 2026-12-01 THE 2026-10-01 CHAIN-TRUNCATION FIX HAD NEVER TAKEN EFFECT. That
   fix (`1ab9222`) raised the Polygon pagination cap 4 -> 20 pages because
   `limit=250` x `max_pages=4` capped the chain at exactly 1000 contracts,

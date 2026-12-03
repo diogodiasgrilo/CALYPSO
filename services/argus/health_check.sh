@@ -18,8 +18,9 @@
 #   5. Memory usage <= 90%
 #   6. Log staleness (market hours only) — last journal entry < 30 min
 #   7. State file JSON integrity
-#   8. GCS backup freshness (after 23:30 UTC: yesterday's backup
-#      must be visible in gs://calypso-backups/)
+#   8. GCS backup freshness (db_backup runs 23:45 ET; from 00:15 ET
+#      yesterday's ET-dated backup must be visible in
+#      gs://calypso-backups/)
 #
 # Auth-degradation (mid-session session loss) detection lives in
 # bots/hydra/main.py's ensure_connected() gate + the Polish Item 1
@@ -530,23 +531,42 @@ fi
 
 # =========================================================================
 # CHECK 8: GCS backup freshness (Polish Item 4)
-# After 23:30 UTC (gives db_backup.timer at 23:00 + 30min slack for
-# gsutil cp), today's backup should be visible. Before 23:30 UTC we
-# check that YESTERDAY's backup exists (must have completed by now).
+# db_backup.timer fires 23:45 ET and names its objects for the ET trading
+# day. From 00:15 ET (23:45 + 30 min slack) yesterday's object must exist.
 # =========================================================================
 backup_status="ok"
-current_utc_hour=$(date -u +%H)
-current_utc_minute=$(date -u +%M)
+# 2026-12-03: db_backup.timer moved from 23:00 UTC to 23:45 America/New_York
+# (it used to run BEFORE the day it was backing up had settled — see that
+# file). This check is COUPLED to that time: it decides which dated object
+# must already exist. Both are now expressed in ET, and the backup's own
+# object name is the ET trading day, so all three agree. If the timer moves
+# again, move BACKUP_SLACK_MIN/the hour here with it —
+# tests/test_db_backup_timing_2026_12_03.py fails if they drift apart.
+#
+# The backup for ET day D is written at 23:45 ET on day D. So from 00:15 ET
+# onwards (30 min of slack for the gsutil copies, which run to ~200 MB) the
+# most recent REQUIRED object is yesterday's ET date; in the first 15 minutes
+# after midnight we have not yet given last night's run its slack, so we only
+# require the day before. Asking for "today" at 14:00 ET would demand an
+# object that is not due until 23:45 — the old UTC logic's failure mode.
+current_et_hour=$(TZ=America/New_York date +%H)
+current_et_minute=$(TZ=America/New_York date +%M)
+# 10# so a leading zero is not read as octal (08/09 would be a syntax error).
+current_et_min_of_day=$(( 10#${current_et_hour} * 60 + 10#${current_et_minute} ))
+BACKUP_SLACK_MIN=30
+# Minutes past midnight ET at which last night's 23:45 run is overdue.
+BACKUP_DUE_MIN=$(( (23 * 60 + 45 + BACKUP_SLACK_MIN) - 24 * 60 ))   # = 15
 expected_date=""
-# Decide which date's backup we expect
-if [[ "${current_utc_hour}" -gt 23 ]] || \
-   ( [[ "${current_utc_hour}" -eq 23 ]] && [[ "${current_utc_minute}" -ge 30 ]] ); then
-    # 23:30+ UTC — today's backup should be in. Check for it.
-    expected_date=$(date -u +%Y%m%d)
+if [[ "${current_et_min_of_day}" -ge "${BACKUP_DUE_MIN}" ]]; then
+    # Last night's run has had its slack — yesterday's object must be there.
+    expected_date=$(TZ=America/New_York date -d "yesterday" +%Y%m%d 2>/dev/null || \
+                    TZ=America/New_York date -v-1d +%Y%m%d 2>/dev/null || \
+                    echo "")
 else
-    # Before 23:30 UTC — yesterday's backup must exist.
-    expected_date=$(date -u -d "yesterday" +%Y%m%d 2>/dev/null || \
-                    date -u -v-1d +%Y%m%d 2>/dev/null || \
+    # 00:00-00:15 ET — last night's copy may still be in flight. Require the
+    # night before, which is unambiguously complete.
+    expected_date=$(TZ=America/New_York date -d "2 days ago" +%Y%m%d 2>/dev/null || \
+                    TZ=America/New_York date -v-2d +%Y%m%d 2>/dev/null || \
                     echo "")
 fi
 if [[ -n "${expected_date}" ]] && command -v gsutil >/dev/null 2>&1; then

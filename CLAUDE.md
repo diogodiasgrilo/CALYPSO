@@ -1453,6 +1453,48 @@ the `W/` strip or the 304 branch fails 3–7 tests, and **over-gating the broadc
   consecutive 304s and **0** across the next five. Chasing zero would mean carrying refs that re-derive state
   the hook already has.
 
+### Per-entry P&L on the entry cards (2026-12-03)
+
+> 🔴 **An entry that MADE money rendered as a loss, and the card contradicted the day total
+> directly above it.** Reported from the live dashboard: variant G showed **+$500-odd for the
+> day** while **E#1 read −$207**. Both numbers came from the same screen; the day total was
+> right and the card was wrong.
+>
+> `EntryCard.computeEntryPnl` decided an entry was early-closed with
+> `!!e.early_closed || !!e.close_reason`. At the 16:00 close the bot stamps
+> `close_reason = "EXPIRED"` on the **ordinary** expiry (`strategy.py:16163/16201`) — truthy, so
+> **every settled entry** took the early-closed path. That path only books a side's realized
+> amount when a closing **debit was confirmed** (the deliberate 2026-08-19 guard against
+> inventing a profit from `actual_*_stop_debit == 0`), and **a side that expired worthless has
+> no debit by definition** — so its credit was silently dropped to $0.
+>
+> Measured on G's 2026-12-03 E#1 (one side stopped, one expired):
+>
+> | | credit | close | contribution |
+> |---|---|---|---|
+> | call — stopped | $117.50 | $320.00 debit | −$202.50 |
+> | put — **expired worthless** | $405.00 | none | **+$405.00, counted as $0** |
+>
+> −$202.50 − $4.60 commission = **−$207.10**, exactly what was on screen, against the bot's own
+> `realized_pnl` of **+$202.50**. **A $409.60 error on one card that reversed the sign.**
+>
+> ✅ Fixed by narrowing the predicate to exclude `'EXPIRED'`, and — belt and braces — treating a
+> side carrying **both** `*_side_stopped` and `*_side_expired` as early-closed whatever the
+> reason string says, because **that flag pair IS the hazard the guard exists for** (a Brandon
+> TP/breach sets both). Encoding the hazard rather than a list of reason strings means a new
+> `close_reason` cannot reintroduce the 2026-08-19 double-count.
+>
+> ℹ️ **It was an instance, not a class** — checked, don't re-audit: `icEntryModel.resolveSide`,
+> `pages/Comparison.tsx` and the backend's `REAL_STOPS = {"STOP","BREACH"}` all already compare
+> against **specific** reason strings and were never affected. EntryCard was the lone broad
+> truthiness test, which is itself why it stood out.
+>
+> The function moved to `components/entries/entryPnlModel.ts` so it can be unit-tested at all —
+> a module exporting both a component and a plain function breaks react-refresh, the same reason
+> `icEntryModel.ts` exists. Pinned by `src/__tests__/entryPnlExpired.test.ts` (13 tests on the
+> **real** G state values), mutation-verified **twice**: the original predicate fails 7 of 13,
+> and removing only the both-flags guard fails 1.
+
 ### Safety guarantees
 - 100% read-only — never writes to state, metrics, DB, or logs
 - SQLite opened `query_only=TRUE`
@@ -1866,7 +1908,33 @@ Three files are backed up daily to Google Cloud Storage. A fourth (state file) g
 
 ### Daily GCS backups via `db_backup.service` + `db_backup.timer`
 
-Runs daily at **23:00 UTC** (= 7 PM EDT / 6 PM EST — after market close + after HOMER's journal write).
+Runs daily at **23:45 ET** — deliberately **post-settlement**, in ET, not UTC.
+
+> 🔴 **Corrected 2026-12-03: this said 23:00 UTC "after market close + after HOMER's journal
+> write", and every clause was wrong.** 23:00 UTC is **18:00 EST**, HOMER moved to 23:30 ET on
+> 2026-09-10, and — the part that mattered — **0DTE SPX settles hours after the close, so at
+> 18:00 ET the day being backed up did not exist yet.**
+>
+> **Measured by pulling the objects back out of GCS**, which is the only way this shows up:
+> `variant_bl_backtesting_20261201.db` (written 18:01 ET on 12-01) held `MAX(date)=2026-11-30`
+> — the **2026-12-01 summary row was ABSENT** and all 4 of that day's entries had
+> `realized_pnl` NULL, against a live row of **+$615.10**. Variant b the same, +$1,610.70
+> missing. **A backup named for a trading day did not contain that trading day.** Nothing on
+> disk was ever wrong; it was a hole that only appears at restore time, which is the worst
+> place to find one.
+>
+> ⚠️ **The journal is NOT in this backup and never was** — it is a git-tracked file HOMER
+> commits and pushes, so **git is the journal's backup**. Any reasoning about HOMER's timing
+> relative to this unit (including a day-stale-journal concern raised and retracted the same
+> day) is beside the point.
+>
+> ⚠️ **Three files move together — timer, object name, and ARGUS Check 8.** The name is the
+> **ET trading day**, because any post-settlement ET time is already the **next UTC date**:
+> leaving `date -u` in `scripts/db_backup.sh` while moving the timer would stamp *tomorrow's*
+> name on tonight's backup, and ARGUS Check 8 derives which dated object to demand from the
+> timer's own hour. Pinned by `tests/test_db_backup_timing_2026_12_03.py` (19 tests;
+> mutation-verified against the old timer, the old `date -u`, a hardcoded ARGUS due-time, and
+> ARGUS left on UTC — each fails 1–5 tests).
 
 > **Corrected 2026-09-19.** This section described three files copied by `gsutil cp` from an
 > `ExecStartPost` in the unit. All three details were wrong: the logic lives in
@@ -1895,7 +1963,7 @@ be re-synthesised from the DB. Archived variant dirs (`variant_x.something`) are
 ```bash
 # Check the timer's next + last run
 gcloud compute ssh calypso-bot --zone=us-east1-b --command="systemctl list-timers db_backup.timer --no-pager"
-# Expected: NEXT = today 23:00 UTC (or tomorrow if already fired today); LAST = yesterday's 23:00 UTC
+# Expected: NEXT = today 23:45 ET (or tomorrow if already fired today); LAST = yesterday's 23:45 ET
 
 # Confirm the service is enabled
 gcloud compute ssh calypso-bot --zone=us-east1-b --command="systemctl is-enabled db_backup.timer"
@@ -1923,7 +1991,8 @@ See [`docs/migration/RUNBOOKS.md`](docs/migration/RUNBOOKS.md) **RB-5** (state-f
 ### Operator one-liner — confirm yesterday's backup landed
 
 ```bash
-gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo -u calypso gsutil ls gs://calypso-backups/hydra_state_$(date -u -d yesterday +%Y%m%d).json 2>&1"
+gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo -u calypso gsutil ls gs://calypso-backups/hydra_state_$(TZ=America/New_York date -d yesterday +%Y%m%d).json 2>&1"
+# The object name is the ET TRADING DAY (since 2026-12-03), not the UTC date.
 # Expected: gs://calypso-backups/hydra_state_YYYYMMDD.json (single line, the path)
 # If missing: gsutil prints 'BucketNotFoundException' or 'AccessDeniedException' or 'matched no objects'.
 ```

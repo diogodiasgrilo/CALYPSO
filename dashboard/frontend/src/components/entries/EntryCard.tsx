@@ -4,6 +4,7 @@ import { pnlColor, colors, statusColor } from "../../lib/tradingColors";
 import { useAnimatedNumber } from "../../hooks/useAnimatedNumber";
 import { CushionBar } from "./CushionBar";
 import { StatusBadge } from "../shared/StatusBadge";
+import { computeEntryPnl } from "./entryPnlModel";
 import type { EntryStatus } from "../shared/StatusBadge";
 
 interface EntryCardProps {
@@ -66,109 +67,6 @@ function computeCushion(spreadValue: number, stopLevel: number): number {
   return Math.max(0, Math.min(100, cushion));
 }
 
-// Compute current + max P&L for an entry using theoretical values
-function computeEntryPnl(e: HydraEntry) {
-  // A Brandon TP / GEX-breach early-close flips BOTH *_side_expired AND
-  // *_side_stopped (a generic "side closed" marker). Running both the expired
-  // (+credit) and stopped (-loss) branches double-counts — for E#1's
-  // negative-credit call this produced a wrong +$128.10 (true +$390.60). An
-  // early-closed side has a SINGLE realized P&L = credit - close_cost; we use
-  // actual_*_stop_debit as the close-cost mark (the exact fill-based cost lives
-  // in the backend/DB trade_stops). The stopped/expired branches below are
-  // gated on !earlyClosed so a TP runs ONLY the single early-closed term.
-  const earlyClosed = !!e.early_closed || !!e.close_reason;
-
-  const callActive = !e.call_side_stopped && !e.call_side_skipped && !e.call_side_expired;
-  const putActive = !e.put_side_stopped && !e.put_side_skipped && !e.put_side_expired;
-  const callStopped = e.call_side_stopped && !earlyClosed;
-  const putStopped = e.put_side_stopped && !earlyClosed;
-  const callExpired = e.call_side_expired && !earlyClosed;
-  const putExpired = e.put_side_expired && !earlyClosed;
-  const callClosed = earlyClosed && (e.call_side_stopped || e.call_side_expired);
-  const putClosed = earlyClosed && (e.put_side_stopped || e.put_side_expired);
-  // Realized for an early-closed side: credit kept minus the cost to close.
-  // 2026-08-19 (review finding): `actual_*_stop_debit` defaults to 0.0 both
-  // when a close was genuinely free AND when the real fill price simply
-  // wasn't captured (IBKR has no deferred-correction retry for this path,
-  // unlike the old Saxo-era fill-lookup) — the two cases are indistinguishable
-  // from this field alone. Assuming "0 debit = free close" in that second case
-  // silently shows a phantom profit on a side that may have closed at a real
-  // loss. Mirror icEntryView.tsx's resolveSide() guard (`debit != null &&
-  // debit > 0`): only credit the realized amount when a real debit was
-  // actually confirmed; otherwise contribute $0 rather than assert a number
-  // that can't be backed up. This can UNDER-state a genuine win (self-evident
-  // as an odd $0 on an otherwise-favorable close) but can never OVER-state
-  // one — the safer direction for a dollar figure a trader relies on.
-  const callDebitConfirmed = (e.actual_call_stop_debit ?? 0) > 0;
-  const putDebitConfirmed = (e.actual_put_stop_debit ?? 0) > 0;
-  const callRealized = callDebitConfirmed ? e.call_spread_credit - e.actual_call_stop_debit! : 0;
-  const putRealized = putDebitConfirmed ? e.put_spread_credit - e.actual_put_stop_debit! : 0;
-
-  // Max profit = credit from sides that can still expire worthless
-  let maxProfit = 0;
-  if (callActive) maxProfit += e.call_spread_credit;
-  if (putActive) maxProfit += e.put_spread_credit;
-  // Expired sides already earned their credit
-  if (callExpired) maxProfit += e.call_spread_credit;
-  if (putExpired) maxProfit += e.put_spread_credit;
-  // Early-closed (TP/breach) sides: single realized term.
-  if (callClosed) maxProfit += callRealized;
-  if (putClosed) maxProfit += putRealized;
-
-  // Stopped sides: actual loss (or theoretical fallback) + surviving long value + salvage revenue
-  if (callStopped) {
-    const actualDebit = e.actual_call_stop_debit ?? 0;
-    const loss = actualDebit > 0
-      ? Math.max(0, actualDebit - e.call_spread_credit)
-      : Math.max(0, e.call_side_stop - e.call_spread_credit);
-    maxProfit -= loss;
-    maxProfit += (e.call_long_value ?? 0) + (e.call_long_sold_revenue ?? 0);
-  }
-  if (putStopped) {
-    const actualDebit = e.actual_put_stop_debit ?? 0;
-    const loss = actualDebit > 0
-      ? Math.max(0, actualDebit - e.put_spread_credit)
-      : Math.max(0, e.put_side_stop - e.put_spread_credit);
-    maxProfit -= loss;
-    maxProfit += (e.put_long_value ?? 0) + (e.put_long_sold_revenue ?? 0);
-  }
-
-  // Current P&L = credit earned so far minus cost-to-close active sides
-  let currentPnl = 0;
-  // Active sides: credit minus current spread value
-  if (callActive) currentPnl += e.call_spread_credit - (e.call_spread_value ?? 0);
-  if (putActive) currentPnl += e.put_spread_credit - (e.put_spread_value ?? 0);
-  // Expired sides: full credit kept
-  if (callExpired) currentPnl += e.call_spread_credit;
-  if (putExpired) currentPnl += e.put_spread_credit;
-  // Early-closed (TP/breach) sides: single realized term (no double-count).
-  if (callClosed) currentPnl += callRealized;
-  if (putClosed) currentPnl += putRealized;
-  // Stopped sides: actual loss (or theoretical fallback) + long leg recovery
-  if (callStopped) {
-    const actualDebit = e.actual_call_stop_debit ?? 0;
-    currentPnl -= actualDebit > 0
-      ? Math.max(0, actualDebit - e.call_spread_credit)
-      : Math.max(0, e.call_side_stop - e.call_spread_credit);
-    currentPnl += (e.call_long_value ?? 0);
-    currentPnl += (e.call_long_sold_revenue ?? 0);
-  }
-  if (putStopped) {
-    const actualDebit = e.actual_put_stop_debit ?? 0;
-    currentPnl -= actualDebit > 0
-      ? Math.max(0, actualDebit - e.put_spread_credit)
-      : Math.max(0, e.put_side_stop - e.put_spread_credit);
-    currentPnl += (e.put_long_value ?? 0);
-    currentPnl += (e.put_long_sold_revenue ?? 0);
-  }
-
-  // Subtract commission for NET P&L (consistent with TODAY card)
-  const commission = (e.open_commission ?? 0) + (e.close_commission ?? 0);
-  currentPnl -= commission;
-  maxProfit -= commission;
-
-  return { currentPnl, maxProfit };
-}
 
 export function EntryCard({ entry, isConditional, label }: EntryCardProps) {
   const { status, stoppedSide } = getEntryStatus(entry);
