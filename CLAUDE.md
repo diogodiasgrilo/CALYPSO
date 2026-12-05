@@ -433,6 +433,10 @@ After connect, `account_id` is pinned via `_discover_account_id()` (calls `portf
 
 > **Broker mode (the DEPLOYED topology — A/B/C):** the session lifecycle described below lives in **`calypso-broker`**, NOT in the strategy process. See the [calypso-broker section](#calypso-broker-shared-session-service). When `CALYPSO_BROKER_URL` is set, `main.py:run_bot()` calls `BrokerClient.ensure_connected()`, which is **only an HTTP `GET /health` probe** (`shared/broker_client.py`): it returns `bool(connected)`, performs **no** `disconnect()`/`connect()`, and **cannot re-establish** anything. The real daily + 15-min re-auth loop runs inside `calypso-broker` (`services/broker/main.py:_maintain()`, every `CALYPSO_BROKER_SESSION_CHECK_S`, default 900s). **A session fault is fixed by restarting `calypso-broker`, never by restarting a `hydra*` unit** — a strategy restart cannot repair a session owned by a separate process. The `IBClient` description below applies ONLY to the legacy single-bot fallback (`CALYPSO_BROKER_URL` unset).
 
+ℹ️ **A single failed 09:30 probe is NORMAL and no longer notifies (2026-12-05).** The session does not survive IBKR's ~01:00 ET reset, so the strategy's 09:30 probe routinely catches `calypso-broker` mid-recovery. Measured on the live seat over **19 occurrences** (2026-10-12 → 2026-12-04): **18 lasted 20–46 seconds** — one 20s re-check — and only **2026-11-13** was real, at 09:30:18 → 11:16:20 (**6,362s**). The alert used to fire on the FIRST failed probe, so it notified a routine blip on 18 of 19 days and looked identical to the one that mattered.
+
+The notification now waits for the outage to persist: `BROKER_OUTAGE_ALERT_AFTER_S = 120` in `main.py` (2.6× above the worst benign episode, 53× below the real one, and ≥ two 20s re-checks). ⚠️ **The WARNING log line still fires immediately** — `Broker session unavailable (morning re-auth gate) — pausing trading …` — so a short blip is still visible in the log and still greppable; only the Telegram waits. Expect the pause WARNING with **no** alert on an ordinary morning, and both if it lasts past 2 minutes. The guard sits on the latch SHARED with the intraday 15-min re-check, so both paths behave the same way.
+
 In the **legacy direct-IBClient path** (`CALYPSO_BROKER_URL` unset — single-bot only), `IBClient.ensure_connected()` (called at the start of every monitoring iteration in `main.py:run_bot()`) is the once-per-trading-day stale-session check:
 
 - Healthy session → no-op (no round-trip to IBKR — checks `_connected` then auth/status, no reconnect).
@@ -977,6 +981,16 @@ gcloud pubsub subscriptions describe "$SUB" --project=calypso-trading-bot --form
 > `--trigger-topic` can mint a SECOND eventarc trigger and double every alert.
 > Re-check `deadLetterPolicy` afterwards (see the DLQ note above).
 
+> ⚠️ **`Failed to publish alert to Pub/Sub: TimeoutError` did NOT mean the alert was lost — corrected 2026-12-05.** That ERROR line fired on every publish exhaustion, including the one case the module's own ALERT-DUP analysis says is the opposite: a `TimeoutError` means **OUR WAIT expired**, the publish is still in flight, the future cannot be cancelled or re-queried, and the message was most likely **delivered**.
+>
+> It is not hypothetical. **LOW/MEDIUM get `max_attempts = 1` — a SINGLE 5s wait** — which the first publish of a process routinely exceeds while the gRPC channel, DNS and auth token warm up. Measured fleet-wide: **54 exhaustions, every one a TimeoutError on LOW or MEDIUM** (40 `bl` LOW, 12 `b` LOW, 2 MEDIUM), **none on CRITICAL or HIGH**, and **14 of them the 09:30 morning re-auth alert** — i.e. the first publish of each trading day. So the likeliest reading was *an alert that was delivered, reported as lost*, at ERROR, in the exact line you would grep to find a real delivery failure.
+>
+> Now: a wait timeout logs **WARNING `Pub/Sub publish UNCONFIRMED`** (naming both possibilities — a duplicate is possible, a silent loss is not established) and dead-letters with reason `unconfirmed: …`; a **genuine** publish exception keeps ERROR and says the alert did NOT reach Pub/Sub. **So `failed_alerts.jsonl` entries written before 2026-12-05 are mostly probable SUCCESSES, not losses.**
+>
+> 🔑 Also fixed: the local content dump wrote the **operator's email address and phone field into the rotating log** on each of those 54 occurrences. It is now redacted (channel booleans kept — "was email even requested?" is the diagnostic part and is not personal data); the **dead-letter file still holds the full payload**, since that is the forensic record.
+>
+> ℹ️ The CRITICAL/HIGH Telegram bypass is **deliberately unchanged** on the timeout path. The original publish is uncancellable, so a bypass send CAN duplicate a CRITICAL — but a duplicate is an annoyance and a LOST critical can be a naked position nobody is told about, and unlike the retry this is a DIFFERENT channel. No CRITICAL/HIGH has ever reached that branch. The bypass message now says when delivery was unconfirmed.
+
 Full deployment guide: [`docs/ALERTING_SETUP.md`](docs/ALERTING_SETUP.md).
 
 ---
@@ -1223,6 +1237,21 @@ SQLite populated live by HYDRA's `DataRecorder` + backfilled by HOMER. Current s
 > which. **NULL on a pre-v21 row means "not recorded", 0 means "recorded, none" — do not read
 > NULL as a clean day.** The nightly audit prints one non-gating NOTE naming such days.
 | `spread_snapshots` | Per-entry cost-to-close every ~10s; leg-level mid/bid/ask | ~3,000 |
+
+> ⚠️ **`BROKER-RECONCILE … LEG-FATE MISMATCH` is NOT proof of a booking error on a day with a failed entry attempt (corrected 2026-12-05).** The line used to say in its own text *"a non-empty set here is a real booking error, not noise"* — and on both days it ever fired it was noise:
+>
+> | day | flagged | what it actually was |
+> |---|---|---|
+> | 2026-11-30 | `[('P', 7305.0)]` | 1 failed attempt, failed at leg 2 — **Long Put 7305** |
+> | 2026-12-04 | `('C',7335)`, `('C',7340)`, `('C',7345)` | 2 failed attempts, call legs **exactly those three** |
+>
+> A failed attempt buys legs and unwinds them, so IBKR realizes P&L at those conids — but it never becomes a `trade_entries` row, so `_classify_legs_vs_expiry` cannot see it and judges the strike from the **surviving** entry that shares it (a short that ran to settlement is one-directional → `expired`). One failure one key, two failures three keys. **The TOTALS were never wrong** — that money is in `unattributed_overlay_pnl`, and the `DECOMPOSED` line above already names the orphan legs.
+>
+> The alarm is now **split, because the two directions are not equally confounded**:
+> - **`LEG-FATE MISMATCH (TRADED-NOT-REALIZED)` — ERROR always.** An unwound attempt can only ADD realizations, never remove one, so this direction is unconfounded.
+> - **`(EXPIRED-BUT-REALIZED)` — ERROR when `entries_failed == 0`** (confound absent; the 16/16 prediction of 2026-11-13 holds) and **`LEG-FATE UNRELIABLE` at WARNING otherwise.**
+>
+> ⚠️ **The WARNING is a downgrade, not an all-clear, and says so.** Failed attempts' legs are recorded in **no table** — only the `entries_failed` COUNT (v21) — so their strikes cannot be subtracted. Cross-check the `Unwinding N partially filled legs` lines in the log before dismissing one. Suppressing the alarm outright would blind the only **broker-sourced** check of the 2026-10-14 family (−$12,710 of phantom record from OTM expiries booked ITM off a day-stale SPX).
 | `skipped_entries` | Counterfactual (entries rejected by MKT-011) | 0–3 |
 | `entry_mae_mfe` | Max Adverse / Favorable Excursion per side | 0–6 |
 | `shadow_entries` | OTM-based shadow selection (observation only) | 0–3 |

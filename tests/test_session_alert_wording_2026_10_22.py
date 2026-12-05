@@ -33,6 +33,7 @@ behaviour of the day, the behaviour changed, the message did not.
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import sys
@@ -95,30 +96,111 @@ class TestTheThreeFramings:
 class TestTheCallSitesUseIt:
     """The fix is only real if the BROKER-MODE sites pass `paused=True`.
 
-    Source-level, deliberately: the alternative is driving main.py's monitoring
-    loop, and this asserts the one thing that was wrong — which flag the
-    pause-path call sites pass.
+    Source-level, deliberately: the alternative is driving main.py's
+    monitoring loop, and this asserts the one thing that was wrong — which
+    flag the pause-path call sites pass.
+
+    ⚠️ REWRITTEN 2026-12-05, structurally. This used to find the call with a
+    regex and then require the string "NOT exiting" within 1,400 characters
+    AFTER it. That measured TEXT PROXIMITY AND ORDER, neither of which is the
+    property. It had already broken once (2026-10-24, a comment inserted
+    between the two), and it broke again when the alert moved BELOW the log
+    line so the notification could wait for the outage to persist — the code
+    was correct both times and the measurement was not. Matching 0 blocks also
+    made its sibling assertion vacuous, which is the real hazard.
+
+    The property is now read off the AST: inside the broker-mode branch
+    (`if _is_broker_mode:`) every `on_ensure_connected_failed` call passes
+    `paused=True`, and outside it none does. That is immune to ordering,
+    comments and distance.
     """
 
+    @staticmethod
+    def _broker_mode_branches(src, tree=None):
+        """`tree` lets a caller reuse ONE parse. Identity comparison across
+        two separate `ast.parse` calls never matches — that bug made the
+        complement test below treat every call site as legacy."""
+        out = []
+        for node in ast.walk(tree if tree is not None else ast.parse(src)):
+            if isinstance(node, ast.If) and isinstance(node.test, ast.Name) \
+                    and node.test.id == "_is_broker_mode":
+                out.append(node)
+        return out
+
+    @staticmethod
+    def _alert_calls(node):
+        out = []
+        for n in ast.walk(node):
+            if not isinstance(n, ast.Call):
+                continue
+            fn = n.func
+            name = fn.attr if isinstance(fn, ast.Attribute) \
+                else getattr(fn, "id", None)
+            if name == "on_ensure_connected_failed":
+                out.append(n)
+        return out
+
+    @staticmethod
+    def _paused(call):
+        for kw in call.keywords:
+            if kw.arg == "paused":
+                return kw.value.value if isinstance(kw.value, ast.Constant) \
+                    else "non-literal"
+        return "absent"
+
+    def _src(self):
+        with open(os.path.join(ROOT, "bots/hydra/main.py")) as fh:
+            return fh.read()
+
     def test_broker_mode_sites_pass_paused(self):
-        src = open(os.path.join(ROOT, "bots/hydra/main.py")).read()
-        # Each broker-mode branch logs "NOT exiting" shortly after alerting.
-        for block in re.findall(r"on_ensure_connected_failed\((?:[^()]|\([^()]*\))*\)"
-                                r".{0,1400}?NOT exiting", src, re.S):
-            assert "paused=True" in block, (
-                "a call site that pauses (logs 'NOT exiting') does not pass "
-                f"paused=True:\n{block[:200]}")
+        for branch in self._broker_mode_branches(self._src()):
+            calls = self._alert_calls(branch)
+            assert calls, (
+                "a broker-mode branch makes no session alert at all — a real "
+                "outage would now be silent")
+            for call in calls:
+                assert self._paused(call) is True, (
+                    "a call site inside the broker-mode (pausing) branch does "
+                    f"not pass paused=True (got {self._paused(call)!r}). That "
+                    "is the 2026-10-21 defect: the bot alerted 'exiting for an "
+                    "automatic systemd restart' while not exiting.")
 
     def test_at_least_two_such_sites_exist(self):
-        """Guard: if the regex stops matching, the test above is vacuous.
+        """Guard: if the selector stops matching, the test above is vacuous.
 
-        ⚠️ The window is deliberately generous. A 400-char window broke on
-        2026-10-24 when an explanatory comment was added between the alert call
-        and the log call — the CODE was fine, the proximity assertion was not.
-        A source test that measures distance in characters will keep failing on
-        comments; widen it rather than deleting the comment.
+        This is why it is a selector over the AST and not a character window:
+        the window silently went to zero matches twice.
         """
-        src = open(os.path.join(ROOT, "bots/hydra/main.py")).read()
-        blocks = re.findall(r"on_ensure_connected_failed\((?:[^()]|\([^()]*\))*\)"
-                            r".{0,1400}?NOT exiting", src, re.S)
-        assert len(blocks) >= 2, f"expected >=2 pause call sites, found {len(blocks)}"
+        branches = self._broker_mode_branches(self._src())
+        assert len(branches) >= 2, (
+            f"expected >=2 broker-mode pause branches, found {len(branches)} "
+            "(the morning re-auth gate and the intraday re-check)")
+
+    def test_the_legacy_exiting_path_does_not_claim_to_pause(self):
+        """The complement, which the old proximity test could not express."""
+        src = self._src()
+        tree = ast.parse(src)          # ONE parse: see _broker_mode_branches
+        broker_calls = {
+            id(c) for b in self._broker_mode_branches(src, tree)
+            for c in self._alert_calls(b)}
+        legacy = [c for c in self._alert_calls(tree)
+                  if id(c) not in broker_calls]
+        assert broker_calls, "no broker-mode calls found; the split is wrong"
+        assert legacy, (
+            "no legacy direct-IBClient call site found; if that path was "
+            "removed, delete this test deliberately rather than letting it "
+            "pass on an empty set")
+        for call in legacy:
+            assert self._paused(call) in ("absent", False), (
+                "the legacy path DOES exit for a systemd restart, so it must "
+                "not use the 'paused, not exiting' framing")
+
+    def test_the_selector_rejects_a_non_broker_branch(self):
+        """Mutation control for the selector itself."""
+        assert self._broker_mode_branches(
+            "if something_else:\n    f(paused=True)\n") == []
+
+    def test_the_paused_reader_sees_a_missing_flag(self):
+        """Mutation control: `absent` must not read as True."""
+        call = self._alert_calls(ast.parse("f.on_ensure_connected_failed(reason='x')"))[0]
+        assert self._paused(call) == "absent"

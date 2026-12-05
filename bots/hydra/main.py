@@ -727,6 +727,33 @@ def run_bot(config: dict, dry_run: bool = False, check_interval: int = 1, config
     broker_outage_active = False
     BROKER_OUTAGE_RECHECK_S = 20  # re-check cadence while waiting for the broker
 
+    # ALERT ONLY ONCE THE OUTAGE PERSISTS (2026-12-05). The latch above fires
+    # the paired LOW alert on the FIRST failed probe, and the morning re-auth
+    # gate fails its first probe nearly every day: the brokerage session does
+    # not survive IBKR's ~01:00 ET reset, so the 09:30 probe catches
+    # calypso-broker mid-recovery and clears on the next re-check.
+    #
+    # Measured on the live seat over 19 occurrences (2026-10-12 .. 2026-12-04):
+    # EIGHTEEN lasted 20-46 SECONDS -- one re-check -- and the nineteenth,
+    # 2026-11-13, lasted 09:30:18 -> 11:16:20 (6,362s). So the alert was
+    # notifying a routine self-healing blip on 18 of 19 days while the one
+    # genuinely actionable outage looked identical at the moment it fired.
+    #
+    # 120s sits 2.6x above the worst benign episode and 53x below the real
+    # one, so the separation is measured, not guessed. The WARNING log line
+    # still fires immediately -- it is free, it is what makes the episode
+    # visible in the log, and the audit greps for it. Only the NOTIFICATION
+    # waits. A 2-minute delay costs nothing here: this alert is LOW and
+    # informational by construction (the bot does not exit and cannot repair
+    # the session), and the actionable one is the BROKER's own HIGH, which it
+    # raises only after >=2 failed re-auth cycles.
+    #
+    # This is deliberately applied at the LATCH, which both the morning gate
+    # and the intraday re-check share, so the two cannot drift apart.
+    BROKER_OUTAGE_ALERT_AFTER_S = 120
+    broker_outage_since = None  # monotonic seconds at the start of the episode
+    broker_outage_alerted = False
+
     # Polish Item 1: IBKR-specific Telegram alert bridge. Polls the broker's
     # circuit-breaker state + snapshot warmup exhaustion counter once per
     # iteration. Idempotent per state transition (each CLOSED→OPEN fires
@@ -992,9 +1019,8 @@ def run_bot(config: dict, dry_run: bool = False, check_interval: int = 1, config
                             # StartLimit crash-loop. Alert/log ONCE per outage.
                             if not broker_outage_active:
                                 broker_outage_active = True
-                                alert_hooks.on_ensure_connected_failed(
-                                    reason="morning daily re-auth gate", paused=True
-                                )
+                                broker_outage_since = time.monotonic()
+                                broker_outage_alerted = False
                                 # WARNING, not ERROR. In broker mode this is a
                                 # routine, self-healing pause — we deliberately
                                 # do NOT exit, and the paired alert is LOW. It
@@ -1009,6 +1035,18 @@ def run_bot(config: dict, dry_run: bool = False, check_interval: int = 1, config
                                     "broker to self-heal (NOT exiting).",
                                     level="WARNING",
                                 )
+                            if (not broker_outage_alerted
+                                    and broker_outage_since is not None
+                                    and time.monotonic() - broker_outage_since
+                                    >= BROKER_OUTAGE_ALERT_AFTER_S):
+                                broker_outage_alerted = True
+                                alert_hooks.on_ensure_connected_failed(
+                                    reason=(
+                                        "morning daily re-auth gate, still down "
+                                        f"after {BROKER_OUTAGE_ALERT_AFTER_S}s"
+                                    ),
+                                    paused=True,
+                                )
                             interruptible_sleep(BROKER_OUTAGE_RECHECK_S)
                             continue
                         # Legacy direct-IBClient: a fresh-connect restart re-auths.
@@ -1022,6 +1060,8 @@ def run_bot(config: dict, dry_run: bool = False, check_interval: int = 1, config
                         break
                     if broker_outage_active:
                         broker_outage_active = False
+                        broker_outage_since = None
+                        broker_outage_alerted = False
                         trade_logger.log_event("Broker session recovered — resuming trading.")
                     last_session_check_date = today
                     last_intraday_session_check = datetime.now()
@@ -1054,9 +1094,8 @@ def run_bot(config: dict, dry_run: bool = False, check_interval: int = 1, config
                             # wait (re-check each loop), don't exit. Alert ONCE.
                             if not broker_outage_active:
                                 broker_outage_active = True
-                                alert_hooks.on_ensure_connected_failed(
-                                    reason="intraday session re-check (every 15 min)", paused=True
-                                )
+                                broker_outage_since = time.monotonic()
+                                broker_outage_alerted = False
                                 # WARNING for the same reason as the morning
                                 # gate above: a self-healing pause is not a
                                 # fault, but it is not routine either.
@@ -1065,6 +1104,19 @@ def run_bot(config: dict, dry_run: bool = False, check_interval: int = 1, config
                                     "— pausing trading and waiting for the broker to "
                                     "self-heal (NOT exiting).",
                                     level="WARNING",
+                                )
+                            if (not broker_outage_alerted
+                                    and broker_outage_since is not None
+                                    and time.monotonic() - broker_outage_since
+                                    >= BROKER_OUTAGE_ALERT_AFTER_S):
+                                broker_outage_alerted = True
+                                alert_hooks.on_ensure_connected_failed(
+                                    reason=(
+                                        "intraday session re-check (every 15 min), "
+                                        f"still down after "
+                                        f"{BROKER_OUTAGE_ALERT_AFTER_S}s"
+                                    ),
+                                    paused=True,
                                 )
                             interruptible_sleep(BROKER_OUTAGE_RECHECK_S)
                             continue
@@ -1079,6 +1131,8 @@ def run_bot(config: dict, dry_run: bool = False, check_interval: int = 1, config
                         break
                     if broker_outage_active:
                         broker_outage_active = False
+                        broker_outage_since = None
+                        broker_outage_alerted = False
                         trade_logger.log_event("Broker session recovered — resuming trading.")
                     last_intraday_session_check = now_
 

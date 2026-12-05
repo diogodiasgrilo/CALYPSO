@@ -71,6 +71,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from enum import Enum
+import concurrent.futures as _futures
 from typing import Any, Dict, Optional
 
 import pytz
@@ -106,6 +107,52 @@ def describe_exception(e: Exception) -> str:
     """
     text = str(e)
     return f"{type(e).__name__}: {text}" if text else type(e).__name__
+
+
+# Contact fields inside the payload's `delivery` block. Named explicitly
+# rather than pattern-matched: a guessing redactor that misses a renamed key
+# fails silently and leaks, which is worse than one that must be updated.
+_CONTACT_KEYS = ("email_address", "phone_number")
+
+# What `future.result(timeout=...)` raises when OUR WAIT expires. Both names
+# are listed deliberately: they are the same object on 3.11+ and separate
+# classes before it, and getting this wrong makes the publish-timeout branch
+# below unreachable rather than noisy.
+_PUBLISH_TIMEOUTS = (TimeoutError, _futures.TimeoutError)
+
+
+def _redact_contact_details(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Copy of ``payload`` with recipient contact details masked.
+
+    For the LOCAL LOG ONLY. The publish-failure path logs the whole payload so
+    the alert's content survives a Pub/Sub problem, but the payload also
+    carries the operator's email address and phone field — and that line fired
+    54 times into a rotating log file for alerts that had most likely been
+    delivered anyway (see the exhaustion branch in ``send_alert``).
+
+    The channel BOOLEANS are preserved, because "was email even requested?"
+    is the diagnostically useful part and carries no personal data. The full
+    unredacted payload still goes to the dead-letter file, which is the
+    forensic record.
+
+    Never mutates the input: the caller is mid-flight on the real payload and
+    the publish may still be in progress against that very object.
+    """
+    try:
+        out = dict(payload)
+        delivery = out.get("delivery")
+        if isinstance(delivery, dict):
+            masked = dict(delivery)
+            for key in _CONTACT_KEYS:
+                if masked.get(key):
+                    masked[key] = "[redacted]"
+            out["delivery"] = masked
+        return out
+    except Exception:  # noqa: BLE001 — a redactor must never break logging
+        # Fail CLOSED: if the copy went wrong we cannot prove the contact
+        # fields are masked, so log nothing from the payload rather than risk
+        # emitting it. The dead-letter file still has the whole thing.
+        return {"_redaction_failed": True}
 
 
 class AlertPriority(Enum):
@@ -933,22 +980,98 @@ class AlertService:
                     time.sleep(1)
 
         error_desc = describe_exception(last_error)
-        logger.error(f"Failed to publish alert to Pub/Sub: {error_desc}")
-        # Still log the alert locally
-        logger.warning(f"Alert content (failed to publish): {json.dumps(payload)}")
-        self._write_dead_letter(payload, priority, error_desc)
+        # DERIVE THE OUTCOME, DO NOT ASSERT IT (2026-12-05). This used to log
+        # ERROR "Failed to publish alert to Pub/Sub" for every exhaustion,
+        # including the one case where this module's own analysis (see the
+        # ALERT-DUP block above) establishes the opposite: a
+        # `concurrent.futures.TimeoutError` means OUR WAIT expired, not that
+        # the publish failed. The publish is still in flight, the library is
+        # still retrying it internally, and the future can be neither
+        # cancelled nor withdrawn — so the message has very likely been
+        # accepted and delivered.
+        #
+        # That mattered in practice. LOW/MEDIUM get `max_attempts = 1`, i.e. a
+        # SINGLE 5s wait, which the first publish of a process regularly
+        # exceeds while the gRPC channel, DNS and auth token warm up. Measured
+        # fleet-wide: 54 exhaustions, EVERY ONE of them a TimeoutError on a
+        # LOW or MEDIUM alert (40 bl LOW, 12 b LOW, 2 MEDIUM) and NONE on a
+        # CRITICAL or HIGH. 14 of them were one alert — the 09:30 morning
+        # re-auth gate — i.e. the first publish of each trading day.
+        #
+        # So the single most likely reading of the old ERROR line was "an
+        # alert that was delivered, reported as lost", at ERROR severity, in
+        # the exact log line an operator would grep to find a REAL delivery
+        # failure. Third instance of the repo's own "log lines must DERIVE,
+        # not assert" finding.
+        # `concurrent.futures.TimeoutError` IS the builtin from Python 3.11
+        # (verified on the VM: 3.11.2, `cf.TimeoutError is TimeoutError`), but
+        # naming both is free and makes the intent legible without knowing
+        # that — and keeps the branch correct if this ever runs on <3.11,
+        # where they are DISTINCT classes and the fix would silently go inert.
+        timed_out = isinstance(last_error, _PUBLISH_TIMEOUTS)
+        if timed_out:
+            logger.warning(
+                "Pub/Sub publish UNCONFIRMED after %d wait(s) of 5s (%s): our "
+                "wait expired, which is NOT evidence the publish failed — the "
+                "future cannot be cancelled or re-queried, so the message was "
+                "most likely accepted and delivered. Treating delivery as "
+                "UNKNOWN: a duplicate is possible, a silent loss is not "
+                "established. Recorded in the dead-letter file for forensics. "
+                "Alert: [%s] %s",
+                max_attempts, error_desc, getattr(priority, 'value', priority), display_title,
+            )
+        else:
+            logger.error(
+                "Failed to publish alert to Pub/Sub: %s — a genuine publish "
+                "error (nothing was in flight), so this alert did NOT reach "
+                "Pub/Sub. Alert: [%s] %s",
+                error_desc, getattr(priority, 'value', priority), display_title,
+            )
+        # Log the content locally so it is never lost to a Pub/Sub problem —
+        # but WITHOUT the recipient contact details. The full payload carries
+        # the operator's email address and phone field, and this line fired 54
+        # times into a world-readable, rotating log file for alerts that were
+        # probably delivered anyway. The dead-letter file below keeps the
+        # complete payload: it is the forensic record, on disk, not the log.
+        logger.warning(
+            "Alert content (delivery %s): %s",
+            "unconfirmed" if timed_out else "failed",
+            json.dumps(_redact_contact_details(payload)),
+        )
+        self._write_dead_letter(
+            payload, priority,
+            f"unconfirmed: {error_desc} (wait expired; may have been delivered)"
+            if timed_out else error_desc,
+        )
 
         # Last resort: Pub/Sub is the ONLY delivery path above, so a Pub/Sub
         # outage silences even a CRITICAL alert unless something bypasses it
         # entirely. CRITICAL/HIGH only — MEDIUM/LOW already stop at the
         # dead-letter record, matching every other priority-gated behavior in
         # this method (retry count, email routing, NEVER_SUPPRESS).
+        #
+        # DELIBERATELY UNCHANGED on the timeout path, and the reasoning is
+        # worth keeping. After a WAIT timeout the original publish is still in
+        # flight and uncancellable, so a bypass send CAN duplicate a
+        # CRITICAL — the 2026-11-11 defect's family. We send anyway: a
+        # duplicate CRITICAL is an annoyance, a LOST one can be a naked
+        # position nobody is told about, and unlike the retry this is a
+        # DIFFERENT channel, so it adds real delivery assurance rather than
+        # just a second copy on the same one. Measured: no CRITICAL or HIGH
+        # has ever reached this branch (all 54 exhaustions were LOW/MEDIUM
+        # timeouts), so the duplicate risk is latent, not observed. The
+        # bypass message says which case it is, so a duplicate is at least
+        # explicable to whoever reads it twice.
         if priority in (AlertPriority.CRITICAL, AlertPriority.HIGH):
-            self._attempt_telegram_bypass(display_title, message)
+            self._attempt_telegram_bypass(
+                display_title, message, delivery_unconfirmed=timed_out
+            )
 
         return False
 
-    def _attempt_telegram_bypass(self, title: str, message: str) -> None:
+    def _attempt_telegram_bypass(
+        self, title: str, message: str, *, delivery_unconfirmed: bool = False
+    ) -> None:
         """Pub/Sub-independent last resort for a CRITICAL/HIGH alert whose
         normal publish+retry both failed. See shared/telegram_direct.py for
         why this is a separate module rather than a 4th duplicate of the
@@ -982,11 +1105,29 @@ class AlertService:
                 )
                 return
 
+            # Say WHY the bypass ran — IN THE LOG, not in the alert body.
+            # "Pub/Sub unavailable" is only true of a genuine publish error;
+            # after a wait timeout the publish may well have succeeded, so
+            # this send may be the SECOND copy. Naming that makes an
+            # unavoidable duplicate explicable instead of looking like a new
+            # defect.
+            #
+            # ⚠️ The MESSAGE ITSELF is passed through UNCHANGED, deliberately.
+            # An earlier draft appended a "you may receive this twice" note to
+            # the body and `test_critical_alert_triggers_telegram_bypass`
+            # caught it — rightly. This is the last-resort channel for a
+            # naked-position CRITICAL; diluting that text to explain our own
+            # plumbing is the wrong trade, and it would make the two copies
+            # differ, which is more confusing than two identical ones. The
+            # operator who gets a duplicate has the log line below.
             if send_telegram_direct(
-                message, title=title, credentials=self._telegram_creds_cache
+                message, title=title,
+                credentials=self._telegram_creds_cache
             ):
                 logger.warning(
-                    "Bypass Telegram alert delivered (Pub/Sub unavailable)"
+                    "Bypass Telegram alert delivered (%s)",
+                    "normal-path delivery UNCONFIRMED — this may be a duplicate"
+                    if delivery_unconfirmed else "Pub/Sub unavailable",
                 )
             else:
                 logger.error(

@@ -303,7 +303,8 @@ def test_bypass_failure_is_logged_distinctly(monkeypatch, caplog):
     bypass.assert_called_once()  # confirms this exercised send_telegram_direct's
                                   # False path, not the no-credentials short-circuit
     assert any("ALSO failed" in r.message for r in caplog.records), caplog.text
-    assert not any("delivered (Pub/Sub unavailable)" in r.message for r in caplog.records)
+    assert not any("Bypass Telegram alert delivered" in r.message
+                   for r in caplog.records)
 
 
 def test_bypass_success_is_logged_distinctly(monkeypatch, caplog):
@@ -320,8 +321,66 @@ def test_bypass_success_is_logged_distinctly(monkeypatch, caplog):
                 AlertType.CIRCUIT_BREAKER, "Circuit Breaker", "halted",
                 priority=AlertPriority.CRITICAL,
             )
-    assert any("delivered (Pub/Sub unavailable)" in r.message for r in caplog.records), caplog.text
+    # 2026-12-05: the parenthetical now names the CAUSE. These publishes
+    # time out, and a wait timeout means the original publish may have
+    # succeeded, so the bypass send may be a duplicate -- "Pub/Sub
+    # unavailable" would be a claim we cannot make. The distinction this test
+    # exists for (delivered vs ALSO failed) is unchanged.
+    assert any("Bypass Telegram alert delivered" in r.message
+               for r in caplog.records), caplog.text
+    assert any("this may be a duplicate" in r.message
+               for r in caplog.records), (
+        "after a WAIT timeout the bypass must not claim Pub/Sub was "
+        "unavailable -- the publish was most likely delivered too")
     assert not any("ALSO failed" in r.message for r in caplog.records)
+
+
+def test_bypass_after_a_genuine_publish_error_says_pubsub_unavailable(
+        monkeypatch, caplog):
+    """The complement of the test above: when nothing was in flight, "Pub/Sub
+    unavailable" IS the right claim and no duplicate is possible."""
+    import logging
+
+    svc = _live_svc(monkeypatch)
+    svc._publisher.publish.side_effect = [
+        _mock_future(exc=PermissionError("topic gone")),
+        _mock_future(exc=PermissionError("topic gone")),
+    ]
+    with patch("shared.secret_manager.get_telegram_credentials",
+               return_value=_creds()), \
+         patch("shared.telegram_direct.send_telegram_direct",
+               return_value=True):
+        with caplog.at_level(logging.WARNING, logger="shared.alert_service"):
+            svc.send_alert(
+                AlertType.CIRCUIT_BREAKER, "Circuit Breaker", "halted",
+                priority=AlertPriority.CRITICAL,
+            )
+    assert any("delivered (Pub/Sub unavailable)" in r.message
+               for r in caplog.records), caplog.text
+    assert not any("this may be a duplicate" in r.message
+                   for r in caplog.records)
+
+
+def test_the_bypass_never_alters_the_alert_body(monkeypatch):
+    """A naked-position CRITICAL must reach the operator with exactly the text
+    the caller wrote. An earlier draft of the 2026-12-05 fix appended a
+    "you may receive this twice" note here; this pins that it must not."""
+    svc = _live_svc(monkeypatch)
+    svc._publisher.publish.side_effect = [
+        _mock_future(exc=TimeoutError()), _mock_future(exc=TimeoutError()),
+    ]
+    with patch("shared.secret_manager.get_telegram_credentials",
+               return_value=_creds()), \
+         patch("shared.telegram_direct.send_telegram_direct",
+               return_value=True) as bypass:
+        svc.send_alert(
+            AlertType.NAKED_POSITION, "Naked Position", "untracked short",
+            priority=AlertPriority.CRITICAL,
+        )
+    args, kwargs = bypass.call_args
+    sent = kwargs.get("message", args[0] if args else None)
+    assert sent == "untracked short", (
+        f"the bypass altered the alert body: {sent!r}")
 
 
 def test_bypass_exception_does_not_crash_send_alert(monkeypatch):

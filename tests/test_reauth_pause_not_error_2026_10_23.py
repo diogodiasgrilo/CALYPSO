@@ -79,9 +79,49 @@ class TestRealFailuresKeepTheirLevel:
         assert "log_error(" in after, "legacy re-auth path no longer errors"
 
     def test_the_paired_alert_stays_LOW_and_says_paused(self):
-        # Wider window than _call_at: the explanatory comment added with the
-        # level change sits between the alert call and the log call.
-        i = SRC.index("Broker session unavailable (morning re-auth ")
-        w = SRC[max(0, i - 1200):i]
-        assert "paused=True" in w, (
-            "the alert must still state it paused rather than exited")
+        """The paired alert must state it PAUSED rather than exited.
+
+        ⚠️ REWRITTEN 2026-12-05, structurally. This searched the 1,200
+        characters BEFORE the log marker for the text "paused=True" — i.e. it
+        required the alert call to sit physically above the log line. On
+        2026-12-05 the notification moved BELOW it, so it could wait for the
+        outage to persist past 120s instead of firing on the first probe
+        (18 of 19 of which were routine 20-46s blips). The code was right and
+        the measurement was wrong; a sibling test in
+        tests/test_session_alert_wording_2026_10_22.py had already broken this
+        way once, on an inserted comment.
+
+        The property has nothing to do with ordering: inside the broker-mode
+        branch, every session alert passes `paused=True`. Read that off the
+        AST.
+        """
+        import ast
+
+        branches = [
+            n for n in ast.walk(ast.parse(SRC))
+            if isinstance(n, ast.If) and isinstance(n.test, ast.Name)
+            and n.test.id == "_is_broker_mode"
+        ]
+        assert len(branches) >= 2, (
+            f"found {len(branches)} broker-mode branches, expected >=2 — if "
+            "the selector stops matching this test is vacuous, which is the "
+            "failure mode the regex version actually hit")
+        checked = 0
+        for branch in branches:
+            for call in ast.walk(branch):
+                if not isinstance(call, ast.Call):
+                    continue
+                fn = call.func
+                name = (fn.attr if isinstance(fn, ast.Attribute)
+                        else getattr(fn, "id", None))
+                if name != "on_ensure_connected_failed":
+                    continue
+                paused = next(
+                    (kw.value.value for kw in call.keywords
+                     if kw.arg == "paused"
+                     and isinstance(kw.value, ast.Constant)), None)
+                assert paused is True, (
+                    "the alert must still state it paused rather than exited")
+                checked += 1
+        assert checked >= 2, (
+            f"checked {checked} broker-mode alert calls, expected >=2")

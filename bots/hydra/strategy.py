@@ -7853,21 +7853,96 @@ class HydraStrategy(MEICStrategy):
                             k for k in ibkr_by_key if k in fate["expired_keys"])
                         mis_traded = sorted(
                             k for k in fate["traded_keys"] if k not in ibkr_by_key)
-                        if mis_expired or mis_traded:
+                        # THE CONFOUND (2026-12-05), and why this alarm is now
+                        # split in two with different severities.
+                        #
+                        # A FAILED entry attempt buys legs and then unwinds
+                        # them, so IBKR realizes P&L at those conids — but the
+                        # attempt never becomes a `trade_entries` row, so
+                        # `_classify_legs_vs_expiry` cannot see it at all and
+                        # classifies the strike purely from the SURVIVING entry
+                        # that happens to share it. A surviving short that ran
+                        # to cash settlement is one-directional, hence
+                        # `expired`, and the key then turns up in IBKR's set
+                        # anyway. That is not a mis-booked fate: it is two
+                        # positions at one strike with two different fates.
+                        #
+                        # Measured on the only two days this has ever fired:
+                        #   2026-11-30  1 failed attempt (failed at leg 2, Long
+                        #               Put 7305)      -> flagged exactly
+                        #                                 [('P', 7305.0)]
+                        #   2026-12-04  2 failed attempts, call legs at 7335 /
+                        #               7340 / 7345    -> flagged exactly
+                        #                                 those three
+                        # One failure one key, two failures three keys, both
+                        # days a perfect strike-for-strike match. Neither was a
+                        # booking error, and on both the TOTALS were correct —
+                        # the money is in `unattributed_overlay_pnl` and the
+                        # DECOMPOSED line above already names the orphan legs.
+                        #
+                        # The legs of a failed attempt are recorded in NO table
+                        # (there is only the `entries_failed` COUNT, schema
+                        # v21), so their strikes cannot be SUBTRACTED from the
+                        # set. The claim is therefore DOWNGRADED on such a day,
+                        # never suppressed: a mismatch here is unreliable, not
+                        # absolved. Suppressing it would blind the one check of
+                        # the 2026-10-14 family (-$12,710 of phantom record
+                        # from OTM expiries booked ITM off a day-stale SPX)
+                        # that is sourced from the broker rather than from our
+                        # own price feed.
+                        n_failed = int(getattr(
+                            self.daily_state, "entries_failed", 0) or 0)
+                        if mis_traded:
+                            # NOT subject to the confound, in either direction:
+                            # an unwound failed attempt can only ADD a
+                            # realization to IBKR's set, never remove one. So
+                            # "we booked it TRADED and IBKR realized nothing"
+                            # keeps the full claim and ERROR unconditionally.
                             logger.error(
-                                "BROKER-RECONCILE %s LEG-FATE MISMATCH: IBKR "
-                                "realized %d position(s) we booked as EXPIRED "
-                                "%s, and realized nothing on %d we booked as "
-                                "TRADED %s. Expected: zero of each. The first "
-                                "means a traded close was booked as a worthless "
-                                "expiry; the second means a close we recorded "
-                                "never actually executed. This predicted 16/16 "
-                                "on 2026-11-13, so a non-empty set here is a "
-                                "real booking error, not noise.",
-                                date_str, len(mis_expired), mis_expired,
-                                len(mis_traded), mis_traded,
+                                "BROKER-RECONCILE %s LEG-FATE MISMATCH "
+                                "(TRADED-NOT-REALIZED): IBKR realized nothing "
+                                "on %d position(s) we booked as TRADED %s. "
+                                "Expected: zero. A close we recorded never "
+                                "actually executed. This direction cannot be "
+                                "caused by a failed/unwound attempt — those "
+                                "only ADD realizations — so it is a real "
+                                "booking error regardless of today's %d failed "
+                                "attempt(s).",
+                                date_str, len(mis_traded), mis_traded, n_failed,
                             )
-                        else:
+                        if mis_expired and n_failed:
+                            logger.warning(
+                                "BROKER-RECONCILE %s LEG-FATE UNRELIABLE "
+                                "(EXPIRED-BUT-REALIZED): IBKR realized %d "
+                                "position(s) we booked as EXPIRED %s — but %d "
+                                "entry attempt(s) FAILED and were unwound "
+                                "today, and an unwound leg realizes at the "
+                                "broker while appearing in no table of ours. "
+                                "If those strikes are the unwound ones this is "
+                                "EXPECTED and not a booking error (2026-11-30: "
+                                "1 failure, 1 key; 2026-12-04: 2 failures, 3 "
+                                "keys — both exact matches). Their strikes "
+                                "cannot be subtracted, so this set cannot "
+                                "distinguish the two causes. NOT a clearance: "
+                                "cross-check against the unwind lines in the "
+                                "log before dismissing it.",
+                                date_str, len(mis_expired), mis_expired,
+                                n_failed,
+                            )
+                        elif mis_expired:
+                            logger.error(
+                                "BROKER-RECONCILE %s LEG-FATE MISMATCH "
+                                "(EXPIRED-BUT-REALIZED): IBKR realized %d "
+                                "position(s) we booked as EXPIRED %s. "
+                                "Expected: zero. A traded close was booked as "
+                                "a worthless expiry — the 2026-10-14 family. "
+                                "ZERO entry attempts failed today, so the "
+                                "unwound-leg confound is ABSENT and this is a "
+                                "real booking error, not noise. This "
+                                "prediction was 16/16 on 2026-11-13.",
+                                date_str, len(mis_expired), mis_expired,
+                            )
+                        if not (mis_expired or mis_traded):
                             logger.info(
                                 "BROKER-RECONCILE %s LEG-FATE OK: all %d traded "
                                 "and %d expired position(s) agree with IBKR.",

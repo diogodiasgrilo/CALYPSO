@@ -9,6 +9,164 @@ Account: paper only on this branch. Saxo Bank has been removed end-to-end
 — see Version History 2.0.0-rc.1 and `docs/migration/HYDRA_STANDALONE_REWRITE_PLAN.md`.
 
 
+### 2026-12-05 — three self-reporting defects: a false alarm, a daily false
+### notification, and an ERROR line that asserted the opposite of what the
+### module knows
+
+None of the three touched trading, orders or money. All three degraded the one
+thing an operator needs from this system when something is actually wrong: the
+ability to tell a real fault from a routine one. That is the failure mode this
+file has recorded more often than any other.
+
+**1. `LEG-FATE MISMATCH` was crying wolf while insisting it could not be.**
+
+The alarm fired at ERROR on exactly two days — 2026-11-30 and 2026-12-04 — and
+its own text said *"a non-empty set here is a real booking error, not noise."*
+It was noise both times.
+
+A FAILED entry attempt buys legs and unwinds them, so IBKR realizes P&L at
+those conids. But a failed attempt never becomes a `trade_entries` row, so
+`_classify_legs_vs_expiry` cannot see it at all and classifies the strike
+purely from the SURVIVING entry that happens to share it. A surviving short
+that ran to cash settlement is one-directional, hence `expired` — and the key
+then turns up in IBKR's realized set anyway:
+
+    2026-11-30  1 failed attempt (failed at leg 2, Long Put 7305)
+                -> flagged exactly [('P', 7305.0)]
+    2026-12-04  2 failed attempts, call legs at 7335 / 7340 / 7345
+                -> flagged exactly those three
+
+One failure one key, two failures three keys, both days a strike-for-strike
+match. **The TOTALS were never wrong** — that money is in
+`unattributed_overlay_pnl` and the DECOMPOSED line directly above already names
+the orphan legs. Only the FATE inference was unsound.
+
+The alarm is now **split in two, because the two directions are not equally
+confounded**:
+
+  * `LEG-FATE MISMATCH (TRADED-NOT-REALIZED)` — ERROR, unconditionally. An
+    unwound attempt can only ADD a realization to IBKR's set, never remove
+    one, so this direction cannot be caused by one.
+  * `LEG-FATE MISMATCH (EXPIRED-BUT-REALIZED)` — ERROR when
+    `entries_failed == 0` (the confound is absent, so the strong claim holds
+    and the 16/16 prediction of 2026-11-13 still applies), and
+    `LEG-FATE UNRELIABLE` at WARNING when it is not.
+
+⚠️ **Downgraded, never suppressed, and the WARNING says so in those words.**
+The legs of a failed attempt are recorded in NO table — there is only the
+`entries_failed` COUNT (schema v21) — so their strikes cannot be SUBTRACTED
+from the set. Suppressing the line would blind the only broker-sourced check of
+the 2026-10-14 family (-$12,710 of phantom record from OTM expiries booked ITM
+off a day-stale SPX). A per-leg record of failed attempts would let this be
+decided rather than qualified; that is a schema change and was deliberately not
+bundled in here.
+
+**2. The morning re-auth alert notified on the FIRST failed probe.**
+
+`main.py`'s broker-outage latch is edge-triggered, so it alerted the moment one
+`ensure_connected()` probe failed. The brokerage session does not survive
+IBKR's ~01:00 ET reset, so the 09:30 probe routinely catches `calypso-broker`
+mid-recovery. Measured on the live seat over 19 occurrences
+(2026-10-12 .. 2026-12-04):
+
+    18 of 19 lasted 20-46 SECONDS   -- one 20s re-check, then recovered
+     1 of 19 (2026-11-13) lasted    -- 09:30:18 -> 11:16:20, i.e. 6,362s
+                                       and was genuinely actionable
+
+So the alert was notifying a routine self-healing blip on 18 of 19 days, and at
+the moment it fired it could not distinguish those from the one that mattered.
+
+Now `BROKER_OUTAGE_ALERT_AFTER_S = 120`: the notification waits for the outage
+to PERSIST. 120s sits 2.6x above the worst benign episode and 53x below the
+real one, so the separation is measured rather than guessed, and it is >= two
+20s re-checks so a single slow probe cannot trip it.
+
+⚠️ **The WARNING log line still fires immediately** — it is free, it is what
+makes a 20s blip visible at all, and the nightly audit greps for it. Only the
+notification waits. A 2-minute delay costs nothing here: this alert is LOW and
+informational by construction (the bot does not exit and cannot repair the
+session), and the actionable alert is the BROKER's own HIGH, which it raises
+only after >=2 failed re-auth cycles.
+
+Applied at the LATCH, which the morning gate and the intraday re-check SHARE,
+so the two cannot drift apart — the mistake recorded on 2026-10-28 when H's
+blocker was fixed as an instance instead of a class and E then hit it too.
+
+**3. `send_alert` reported a probable SUCCESS as a failure, at ERROR, and
+leaked the operator's email doing it.**
+
+The publish-exhaustion branch logged
+`ERROR "Failed to publish alert to Pub/Sub: TimeoutError"` — while the
+ALERT-DUP analysis fifty lines above it, added 2026-11-11, establishes the
+opposite: a `concurrent.futures.TimeoutError` means OUR WAIT expired. The
+publish is still in flight, the library is still retrying internally, and the
+future can be neither cancelled nor re-queried, so the message was most likely
+accepted and delivered.
+
+That is not a hypothetical. LOW/MEDIUM get `max_attempts = 1`, i.e. a SINGLE
+5s wait, which the first publish of a process routinely exceeds while the gRPC
+channel, DNS and auth token warm up. Measured fleet-wide: **54 exhaustions,
+every one a TimeoutError on a LOW or MEDIUM alert** (40 `bl` LOW, 12 `b` LOW,
+2 MEDIUM) and **none on a CRITICAL or HIGH**. Fourteen were one alert — the
+09:30 morning re-auth gate, i.e. the first publish of each trading day.
+
+So the most likely reading of that line was *"an alert that was delivered,
+reported as lost"*, at ERROR, in the exact log line an operator would grep to
+find a REAL delivery failure. Third instance of this repo's own
+"log lines must DERIVE, not assert" finding.
+
+  * a wait timeout now logs WARNING `Pub/Sub publish UNCONFIRMED`, states that
+    a duplicate is possible and a silent loss is not established, and
+    dead-letters with reason `unconfirmed: ...`
+  * a genuine publish exception keeps ERROR and now says the alert did NOT
+    reach Pub/Sub
+  * the local content dump is **redacted** (`_redact_contact_details`): that
+    line wrote the operator's email address and phone field into a rotating log
+    54 times. The channel BOOLEANS are kept — "was email even requested?" is
+    the diagnostic part and is not personal data — and the dead-letter file
+    still holds the complete payload, because it is the forensic record. The
+    redactor fails CLOSED: if the copy raises it emits nothing rather than
+    risking the raw payload.
+
+ℹ️ **The CRITICAL/HIGH Telegram bypass is deliberately UNCHANGED on the
+timeout path.** After a wait timeout the original publish is uncancellable, so
+a bypass send CAN duplicate a CRITICAL — the 2026-11-11 family. We send anyway:
+a duplicate CRITICAL is an annoyance, a LOST one can be a naked position nobody
+is told about, and unlike the retry this is a DIFFERENT channel, so it adds
+real delivery assurance instead of a second copy on the same one. No CRITICAL
+or HIGH has ever reached that branch. The bypass message now says when
+delivery was unconfirmed, so an unavoidable duplicate is explicable rather than
+looking like a new defect.
+
+**Tests.** `tests/test_selfreport_honesty_2026_12_05.py` (35 tests). Every
+group carries a mutation control, and all six reverts were verified against the
+real production code: the single-ERROR LEG-FATE fails 8, alerting on the first
+probe fails 2, the asserted publish failure fails 5, dropping only the
+redaction fails 1, dropping the bypass flag fails 2, and a fail-OPEN redactor
+fails 1.
+
+🔑 **Two of my own assertions were passing vacuously and the controls caught
+both.** `ast.dump` output does not contain the source text `paused=True` (a
+keyword renders as `keyword(arg='paused', value=Constant(value=True))`) nor
+`time.monotonic` (it renders as `Attribute(value=Name(id='time'),
+attr='monotonic')`), so two structural tests had silently matched NOTHING. Both
+now read values through the AST, and each carries an explicit
+"the selector matched >= N sites" guard, because a selector that quietly
+matches zero is indistinguishable from a passing test.
+
+⚠️ `tests/test_session_alert_wording_2026_10_22.py`'s call-site tests were
+**rewritten structurally** rather than patched. They found the alert call with a
+regex and then required the string "NOT exiting" within 1,400 characters AFTER
+it — measuring text proximity and ORDER, neither of which is the property. That
+broke here (the alert now sits below the log line) and had already broken once
+on 2026-10-24 when a comment was inserted; in both cases the code was correct
+and the measurement was not. Worse, a non-matching regex made its sibling
+"at least two such sites exist" guard vacuous. The property is now read off the
+AST — inside `if _is_broker_mode:` every call passes `paused=True`, outside it
+none does — which also expresses the complement the old test could not. Verified
+still to catch the original 2026-10-21 defect by reintroducing it.
+
+
 ### 2026-11-23 (second same-day change) — ARGUS could never persist its dedup state
 
 **Found by my own deploy, which is the only reason it surfaced.** A 9-way fleet
