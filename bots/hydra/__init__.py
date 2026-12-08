@@ -9,6 +9,97 @@ Account: paper only on this branch. Saxo Bank has been removed end-to-end
 — see Version History 2.0.0-rc.1 and `docs/migration/HYDRA_STANDALONE_REWRITE_PLAN.md`.
 
 
+### 2026-12-07 — variant G (undefined risk) prepared for the live paper seat:
+### a two-key arming gate, its own halt criteria, and the flip/rollback pair
+###
+### G is the fleet's only UNDEFINED-RISK strategy (two naked shorts, no
+### protective wings, no loss cap). It was hard-locked: __init__ raised
+### ConfigError on any dry_run=false. That lock is replaced by a gate that
+### still cannot be opened by accident, plus the two blockers that made the
+### promotion unsafe. NO trading behaviour changed; G remains dry-run until an
+### operator runs the flip.
+###
+### 1. The lock is now a TWO-KEY gate (strangle_strategy.py).
+###    dry_run=false is deliberately NOT sufficient. The operator must ALSO set
+###    strategy.undefined_risk_live_ack to an exact prose sentinel, and sizing
+###    is capped at MAX_LIVE_CONTRACTS=1 in code. Why two keys: config_variant_*
+###    .json is tracked in git and a fast-forward pull CAN overwrite it in place
+###    despite skip-worktree (verified 2026-08-19), so a single-key arm is one
+###    bad merge away from arming naked shorts. Both checks run BEFORE
+###    super().__init__ (item 10) so an illegal construction never touches the
+###    broker, and the identical gate re-runs after it in case dry_run resolves
+###    differently downstream. Unparseable contracts_per_entry RAISES rather
+###    than defaulting to 1 and sailing through the cap.
+###
+### 2. G-3 closed as a draft: docs/migration/G_HALT_CRITERIA.md (GH1-GH11),
+###    derived from G's own 73 sessions / 67 traded / 113 stops, not from B.
+###    The finding that matters: THREE of B's ten rows are not merely imprecise
+###    for G but WRONG, and two would have halted it on day one.
+###      - B's H3 (>=3 stops) fires on 20.5% of G's sessions; 4-of-4 sides
+###        stopped is 9.6%. G saturates at max_entries x 2 = 4 naked sides.
+###      - B's H4 (>=4 consecutive stop-days) against G's measured streak of
+###        FOURTEEN sessions (2026-11-06..11-25).
+###      - B's H6 ("naked short detected -> halt") is vacuous: G is naked by
+###        design. Restated as GH7 (naked by an amount we did NOT place).
+###    So G gets NO count-based hard halt. Its thresholds are dollar- and
+###    integrity-based, and the one structural anchor is the per-side stop
+###    TRIGGER (max(credit,$50) + buffer, buffer <= $250/contract) -- a trigger,
+###    NOT a cap, because B's bounding wing does not exist here. Measured:
+###    113 of 113 stops filled WORSE than the level that triggered them (mean
+###    1.156x, worst 3.2x, and all four worst ratios call-side). GH1 is stated
+###    as a RATIO to that pre-committed trigger so it does not move as the
+###    sample grows -- the failure mode LIVE_HALT_CRITERIA.md §2 records for
+###    "k x worst observed".
+###
+### 3. G-1 decided by SPLITTING it. The live seat skips FOMC announcement days;
+###    the event-day data is recoverable at zero risk by a dry-run shadow with
+###    the flag false (the bl/B-A control pattern). flip_g_live.sh Guard 5
+###    additionally refuses to flip when the FIRST live session would be an
+###    announcement day or T+1, and FAILS CLOSED if it cannot evaluate that.
+###
+### 4. scripts/flip_g_live.sh + flip_g_rollback.sh (were NOT BUILT).
+###    This is a SWAP, not an addition: G and bl both anchor to 8 delta on the
+###    one shared paper account and picked the SAME short strike on 42% of
+###    shared sessions (e.g. both P 7175 on 2026-12-07). IBKR merges at
+###    (conid, side) while bl reconciles on (conid, quantity), so two live seats
+###    sharing a strike inflate quantity and misdirect stop closes. bl is
+###    therefore demoted and restarted BEFORE G is armed, the ack is written
+###    BEFORE dry_run goes false (an interrupted run must not leave a
+###    live-but-unarmed config, which crash-loops under Restart=always), and the
+###    live script auto-rolls-back if the unit does not come up. The rollback
+###    REMOVES the ack, restoring the two-key property. Guards: broker health,
+###    fresh same-ET-day smoke PASS, gate deployed, G-3 approval commit present,
+###    FOMC window clear, taxonomy already swapped, account FLAT -- all failing
+###    closed, and all before the first config edit. STEP 3 repoints
+###    agents_config.json read_db, the one manual step every seat swap has
+###    needed.
+###
+### Tests: tests/test_g_live_arming_gate_2026_12_07.py (44) +
+### tests/test_flip_g_scripts_2026_12_07.py (28). Mutation-verified against the
+### REAL files: a truthy-ack gate fails 10, no sizing cap 4, the gate moved
+### after super() 1, the post-super re-check dropped 1, unparseable contracts
+### read as 1 -> 4, and RESTORING the original hard lock fails 19 (so the suite
+### pins that the gate can open, not only that it closes). On the scripts:
+### reversed demotion order fails 5, ack-written-last 1, a hardcoded sentinel 1,
+### a rollback that keeps the ack 1, and each fail-OPEN guard 1.
+###
+### An EXISTING gate caught this work and was right to:
+### test_runbook_names_the_live_seat_2026_11_22 forbids a `systemctl stop`
+### command naming a non-live variant, and RB-11's "stop hydra_variant_g"
+### tripped it. Rather than loosen the gate, the exemption is HEADING-SCOPED --
+### a section explicitly ABOUT a variant may stop that variant -- which is
+### narrow enough that it would NOT have excused the original 2026-11-22
+### defect, whose eight commands sat under GENERAL-fault headings
+### ("All orders timing out", "Session stolen by another client"). That
+### property has its own control, and the file goes 8 -> 10 tests.
+###
+### One of my own assertions was passing vacuously and mutation caught it: the
+### "FOMC guard fails closed" test asserted "ABORT" appeared anywhere in the
+### guard SEGMENT, which stayed true against a warn-and-continue mutant because
+### the OTHER branch's ABORT kept the substring present. It now parses the
+### specific ERR branch and asserts it exits. A substring search over a region
+### containing several branches cannot test any one of them.
+
 ### 2026-12-05 — three self-reporting defects: a false alarm, a daily false
 ### notification, and an ERROR line that asserted the opposite of what the
 ### module knows

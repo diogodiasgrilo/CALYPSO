@@ -5,14 +5,97 @@
 > [`docs/migration/PROJECT_STATUS.md`](migration/PROJECT_STATUS.md) (project-wide state) and the per-effort
 > design docs.
 >
-> **Last updated: 2026-11-22 (Sat).** **Read §A-oct first — it is the current state AND it
-> corrects §A-pent's PLAN, whose #1 item reads as pending but shipped weeks ago.** Then
-> §A-sept for the live-seat change of 2026-10-09. (§A-pent is the 2026-10-08 snapshot and
-> §A0 the 2026-09-19 one, both kept for history — **do not act on either without checking
-> §A-oct first**.) §A–§D are current. **§0–§10 are the older backlog (2026-07-14 / 07-24 era)** — much of
+> **Last updated: 2026-12-07 (Sun).** **Read §A-nov FIRST — it is the current state** (variant G
+> prepared for the live paper seat; the decision is on the operator). Then **§A-oct**, which §A-nov
+> supersedes for *current state* but which remains the fuller fleet snapshot and itself corrects
+> §A-pent's PLAN, whose #1 item reads as pending but shipped weeks ago. Then §A-sept for the live-seat
+> change of 2026-10-09. (§A-pent is the 2026-10-08 snapshot and §A0 the 2026-09-19 one, both kept for
+> history — **do not act on either without checking §A-nov and §A-oct first**.) §A–§D are current. **§0–§10 are the older backlog (2026-07-14 / 07-24 era)** — much of
 > it is done or superseded; **verify against the code before acting on anything there.** Real live
 > items still live in §5 (entry-schedule lock, E calendar-stop analyzer) and §6 (Brandon fill-quality
 > confirmations), which is why those sections are kept rather than deleted.
+
+---
+
+# §A-nov. WHERE WE ARE — 2026-12-07 (Sun). READ THIS BEFORE §A-oct.
+
+**Live paper seat: still `bl`.** Nothing has been promoted. What changed today is that
+**variant G is now PREPARED for the seat and the decision is on the operator**, not on more
+code.
+
+## The question that drove this
+
+The operator asked whether G — the 0DTE SPX **naked short strangle**, the fleet's only
+undefined-risk strategy — should take the live paper seat from `bl`, specifically to see
+whether it works with real-time orders and data. The answer was **yes in substance, but
+sequenced**, and the supporting argument is worth keeping: **`bl`'s open question does not
+need the live seat** (which of its slots is better is a comparison that survives a uniform
+dry-run fill bias) while **G's open question can only be answered live** (does a naked order
+path execute, and what do real fills cost). The seat should go where it is actually needed.
+
+## What was measured 2026-12-07 (and corrects figures on file)
+
+| | G (1c naked strangle) | `bl` (7c IC, live seat) |
+|---|---|---|
+| full history | **73 d, 67 traded, +$3,922.55, t = 1.04** | 41 d, −$5,003.65, t = −0.72 |
+| same 41-day window | **+$4,753.10** | −$5,003.65 |
+| worst session | −$1,191.30 | −$2,871.40 |
+| failed entry attempts | **0 of 19** | 3 of 16 |
+| peak margin utilisation | **1.05%** | 78.08% |
+| correlation with `bl` | **+0.021** | — |
+
+🔴 **Two figures on file were badly stale and both understated G.** `GO_LIVE_MASTER.md` said
+"11 traded days, +$1,114.85" (6× the sample, 3.5× the P&L) and `CLAUDE.md` said
+"−$1,196.15, t = −0.55" — **the wrong sign**. Both are corrected. **t = 1.04 is still not
+proof of an edge**, and all of G's P&L is on simulated fills.
+
+ℹ️ G's 2-leg structure sidesteps `bl`'s single largest loss driver: 67% of `bl`'s epoch loss
+came from **failed 4-leg entries** bought and unwound. G has had **zero** in 19 placed.
+
+## What shipped today (no trading behaviour changed)
+
+1. **The hard dry-run lock became a TWO-KEY gate** (`strangle_strategy.py`). `dry_run=false`
+   is deliberately insufficient; `strategy.undefined_risk_live_ack` must also equal an exact
+   sentinel, and sizing is capped at **1 contract in code**. The second key exists because
+   `config_variant_*.json` is tracked in git and **a fast-forward pull can overwrite it in
+   place despite skip-worktree** — a one-key arm is one bad merge away from arming naked shorts.
+2. **G-3 drafted** → [`migration/G_HALT_CRITERIA.md`](migration/G_HALT_CRITERIA.md) (GH1–GH11),
+   derived from G's own 73 sessions / 113 stops. 🔴 **Three of B's ten rows are WRONG for G,
+   not merely imprecise, and two would have halted it on day one**: H3 (≥3 stops) fires on
+   20.5% of G's sessions, H4 (≥4 consecutive stop-days) against G's **14-session** streak, and
+   H6 ("naked short detected") is vacuous for a strategy naked by design. **G gets no
+   count-based hard halt.** The one structural anchor is the per-side stop *trigger* — and it
+   is a trigger, **not a cap**: B's bounding wing does not exist, and **113 of 113 stops filled
+   worse than the level that triggered them** (mean 1.156×, worst 3.2×, all worst ratios call-side).
+3. **G-1 decided by SPLITTING it.** The live seat skips FOMC announcement days; the event-day
+   data is recoverable at zero risk by a dry-run shadow with the flag `false`.
+4. **`scripts/flip_g_live.sh` + `flip_g_rollback.sh` built** (were "NOT BUILT"), plus
+   **RB-11** in `migration/RUNBOOKS.md`.
+
+🔑 **It is a SWAP, not an addition, and that is measured:** G and `bl` both anchor to 8δ on the
+one shared paper account and chose the **same short strike on 42% of shared sessions** (both
+picked P 7175 on 2026-12-07). IBKR merges at `(conid, side)` while `bl` reconciles on
+`(conid, quantity)`. `bl` must be demoted first; the script enforces the order.
+
+## NEXT — what is on the operator, in order
+
+1. **Read and adopt `G_HALT_CRITERIA.md`** with the approval commit in its §8. **Guard 4
+   refuses to flip without it** — a draft is not a control.
+2. **Deploy the taxonomy status swap** (`g` → `live`, `bl` → `dry_run_shadow`; the exact edit is
+   in RB-11 step 0). Safe to deploy early — `dry_run` wins in `live_seat_id()`.
+3. **Pick the day.** ⚠️ **FOMC is Wednesday 2026-12-09**, T+1 is Thursday. Earliest clean window
+   is **Friday 2026-12-11 after the close → live Monday 2026-12-14**. Guard 5 enforces this.
+4. **Fresh same-ET-day paper smoke**, then run `flip_g_live.sh`.
+5. **Week 1: 1 contract every day**, no intra-week scaling. Watch **GH1** (a stop filling at
+   >2× its trigger) and **GH3** (an open side past −$1,000 → flatten, do not wait for the stop)
+   — the two naked-specific triggers with no B analogue.
+
+⚠️ **Open and deliberately NOT built:** the dry-run G shadow that would keep harvesting FOMC
+event days after the split. It is a new variant (taxonomy row, registry row, config, unit), so
+it was not built unasked. Cost of leaving it: ~8 event days/yr of data.
+
+ℹ️ Unchanged by today's work: the **measurement clock is 0/15** (broken 2026-12-07 by that
+day's deploy), and real-money funding stays **deferred** per the 2026-11-22 decision.
 
 ---
 

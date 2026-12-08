@@ -12,9 +12,12 @@ What makes it different from the iron-condor family:
   - **Undefined risk** — sized by broker margin, not the defined-risk floor
     (wired in a later step, S2).
 
-Build status: registered, dry-run-RUNNABLE, and HARDENED in code — but still
-**gated DRY-RUN ONLY in __init__** (a non-dry-run construction raises
-``ConfigError``) pending paper verification + an explicit operator flip.
+Build status: registered, dry-run-RUNNABLE, and HARDENED in code. Live arming
+is **gated on TWO independent keys** (G-UNLOCK, 2026-12-07): ``dry_run=false``
+is deliberately NOT sufficient on its own — the operator must also set
+``strategy.undefined_risk_live_ack`` to an exact sentinel naming the adopted
+halt criteria, and sizing is capped at ``MAX_LIVE_CONTRACTS``. Any other
+combination raises ``ConfigError`` before the base init touches the broker.
 The §3 hardening is in place:
   - **S-CRIT-1**: ``_validate_pnl_sanity`` is overridden to validate the SHORT
     legs only, so the stop now fires (the base full-IC guard rejected every
@@ -63,30 +66,104 @@ class StrangleStrategy(HydraStrategy):
     # identical override.
     _show_ic_schedule_in_heartbeat = False
 
-    def __init__(self, *args, **kwargs):
-        """Construct, then enforce the dry-run-only gate.
+    # ------------------------------------------------------------------
+    # G-UNLOCK (2026-12-07): live arming requires TWO independent keys
+    # ------------------------------------------------------------------
+    # Replaces the unconditional dry-run lock. ``dry_run=false`` alone is
+    # deliberately NOT sufficient to arm an undefined-risk seat: the operator
+    # must ALSO set the acknowledgement below. Two reasons, both load-bearing:
+    #
+    #   1. ``config_variant_*.json`` is tracked in git and a fast-forward pull
+    #      CAN overwrite it in place despite skip-worktree (CLAUDE.md § Config
+    #      Files, verified 2026-08-19). A single-key arm is therefore one bad
+    #      merge away from arming naked shorts. Two keys, one of which is an
+    #      exact prose sentinel, cannot be set by accident or by copy-paste
+    #      from a defined-risk variant's config.
+    #   2. It makes the halt criteria a precondition in the artifact itself:
+    #      the sentinel names the document the operator must have adopted.
+    LIVE_ACK_KEY = "undefined_risk_live_ack"
+    LIVE_ACK_SENTINEL = "G-3 halt criteria adopted; uncapped loss accepted"
+    # Sizing is the ONLY real control on a structure with no loss cap
+    # (G_HALT_CRITERIA.md §7). Arming above this requires a deliberate edit here,
+    # not a config change.
+    MAX_LIVE_CONTRACTS = 1
 
-        The naked-short stop (S-CRIT-1) and broker-margin sizing (S2) are now
-        wired, but the strangle stays dry-run-LOCKED pending an explicit
-        operator flip after paper verification (the user owns that gate). Item
-        10: read dry_run from kwargs and raise BEFORE super().__init__ so an
-        illegal live construction never runs the base init's broker I/O.
-        ``build_strategy`` always passes dry_run as a kwarg.
+    def __init__(self, *args, **kwargs):
+        """Construct, enforcing the undefined-risk live-arming gate.
+
+        Item 10: all checks run BEFORE ``super().__init__`` so an illegal live
+        construction never performs the base init's broker I/O.
+        ``build_strategy`` calls ``cls(broker, config, trade_logger,
+        dry_run=dry_run)``, so the config dict is ``args[1]``.
         """
-        if not kwargs.get("dry_run", False):
-            raise ConfigError(
-                "StrangleStrategy is dry-run-LOCKED pending paper verification + "
-                "an explicit operator flip (the naked-short stop and broker-margin "
-                "sizing are wired, but live arming is a deliberate manual step). "
-                "Set dry_run=true, or do not select strategy.name='strangle'."
-            )
+        dry_run = bool(kwargs.get("dry_run", False))
+        if not dry_run:
+            cfg = args[1] if len(args) > 1 else kwargs.get("config")
+            self._assert_live_arming_allowed(cfg)
         super().__init__(*args, **kwargs)
-        # Defense-in-depth: re-check after super in case dry_run is derived
-        # differently downstream (it should equal the kwarg).
+        # Defense-in-depth: dry_run could in principle be derived differently
+        # downstream. If it resolved to live, re-run the identical gate against
+        # the config the instance actually ended up with.
         if not getattr(self, "dry_run", False):
+            self._assert_live_arming_allowed(getattr(self, "config", None))
+            logger.warning(
+                "STRANGLE ARMED LIVE — undefined risk, no protective wings. "
+                "contracts_per_entry=%s. Halt criteria: docs/migration/"
+                "G_HALT_CRITERIA.md (GH1-GH11). Sizing is the only cap.",
+                self._configured_contracts(getattr(self, "config", None)),
+            )
+
+    @classmethod
+    def _configured_contracts(cls, config) -> int:
+        """Contracts per entry as configured, defaulting to 1 when unset."""
+        if not isinstance(config, dict):
+            return 1
+        strategy_cfg = config.get("strategy")
+        if not isinstance(strategy_cfg, dict):
+            strategy_cfg = {}
+        raw = strategy_cfg.get("contracts_per_entry", config.get("contracts_per_entry"))
+        if raw is None:
+            return 1
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            # Unparseable sizing must not read as "1" and sail through the cap.
             raise ConfigError(
-                "StrangleStrategy resolved to dry_run=false after init — refusing "
-                "to arm live naked-short trading without an explicit operator flip."
+                f"StrangleStrategy: contracts_per_entry={raw!r} is not an integer; "
+                "refusing to arm an undefined-risk seat on unreadable sizing."
+            )
+
+    @classmethod
+    def _assert_live_arming_allowed(cls, config) -> None:
+        """Raise ``ConfigError`` unless live arming is explicitly authorised.
+
+        Checked in order so the error names the FIRST thing to fix.
+        """
+        if not isinstance(config, dict):
+            raise ConfigError(
+                "StrangleStrategy: cannot arm live without a config to verify "
+                "the undefined-risk acknowledgement against."
+            )
+        strategy_cfg = config.get("strategy")
+        if not isinstance(strategy_cfg, dict):
+            strategy_cfg = {}
+        ack = strategy_cfg.get(cls.LIVE_ACK_KEY, config.get(cls.LIVE_ACK_KEY))
+        if ack != cls.LIVE_ACK_SENTINEL:
+            raise ConfigError(
+                "StrangleStrategy is an UNDEFINED-RISK strategy (naked shorts, no "
+                "protective wings) and dry_run=false is NOT sufficient to arm it. "
+                f"Set strategy.{cls.LIVE_ACK_KEY} to exactly "
+                f"{cls.LIVE_ACK_SENTINEL!r} after adopting "
+                "docs/migration/G_HALT_CRITERIA.md, or set dry_run=true. "
+                f"(got {ack!r})"
+            )
+        contracts = cls._configured_contracts(config)
+        if contracts > cls.MAX_LIVE_CONTRACTS:
+            raise ConfigError(
+                f"StrangleStrategy: contracts_per_entry={contracts} exceeds the "
+                f"live cap of {cls.MAX_LIVE_CONTRACTS}. A naked strangle has no "
+                "loss cap, so sizing is the only control (G_HALT_CRITERIA.md §7). "
+                "Raising this is a deliberate code change, not a config change."
             )
 
     # ------------------------------------------------------------------

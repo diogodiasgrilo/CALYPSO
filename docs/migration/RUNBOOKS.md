@@ -1010,6 +1010,93 @@ config followed C back).
 
 ---
 
+## RB-11 — Promote variant G (UNDEFINED RISK) to the live paper seat, displacing `bl`
+
+**When:** an operator decides the live paper seat should move from `bl` (7c defined-risk IC) to **G**
+(1c 0DTE SPX **naked short strangle**) in order to test real orders and real fills on an
+undefined-risk structure. Scripts: [`flip_g_live.sh`](../../scripts/flip_g_live.sh) /
+[`flip_g_rollback.sh`](../../scripts/flip_g_rollback.sh).
+
+**How this differs from RB-9.** RB-9 swaps two structurally identical IC variants. Here the incoming
+variant has **no protective wings and no loss cap**, so three things are different in kind:
+
+1. **`dry_run=false` cannot arm G on its own.** `StrangleStrategy` requires a second key,
+   `strategy.undefined_risk_live_ack`, set to an exact sentinel, and caps sizing at 1 contract **in
+   code**. Flipping only `dry_run` leaves the unit raising `ConfigError` and crash-looping every 30s
+   under `Restart=always` — i.e. it takes G off the air rather than live.
+2. **G's halt criteria are its own document.** [`G_HALT_CRITERIA.md`](G_HALT_CRITERIA.md) GH1–GH11.
+   **Do not use `LIVE_HALT_CRITERIA.md` for G** — three of its ten rows are wrong for a wingless
+   structure and two (H3 ≥3 stops, H4 ≥4 consecutive stop-days) would halt G immediately, since G
+   stops ≥3 sides on 20.5% of sessions and has run a **14-session** stop streak.
+3. **Stopping the unit does not make G safe.** G's open positions are naked. "Let it expire" is a
+   bounded choice for an IC and is not one here — **flatten explicitly** through the broker.
+
+### Preconditions (`flip_g_live.sh` hard-gates on all seven, all failing closed)
+1. **Broker session healthy now** — `curl -s http://127.0.0.1:8788/health` shows `"connected": true`.
+2. **A fresh same-ET-day paper-smoke PASS** at `/opt/calypso/data/smoke/last_pass.txt`.
+3. **The two-key arming gate is deployed** — `_assert_live_arming_allowed` present in
+   `bots/hydra/strangle_strategy.py`. Without it the flip crash-loops the unit (see above).
+4. **The G-3 halt criteria are ADOPTED** — an approval commit matching
+   `approved: variant G halt criteria` exists in the repo. A draft is not a control.
+5. **The first live session is neither an FOMC announcement day nor T+1** (blocker G-1). ⚠️ **The
+   next announcement is 2026-12-09.** The guard aborts rather than guessing if it cannot evaluate.
+6. **`strategy_taxonomy.py` already declares the new seat** (`g` → `live`, `bl` → `dry_run_shadow`).
+   This is **code, not config**, so the script cannot do it — deploy it first. Safe to deploy early:
+   `dry_run` wins in `live_seat_id()`, so the seat does not move until the config flip.
+7. **The shared paper account is FLAT.** This is the one that matters most: G and `bl` picked the
+   **same short strike on 42% of shared sessions** (both P 7175 on 2026-12-07), and IBKR merges at
+   `(conid, side)` while `bl` reconciles on `(conid, quantity)`.
+
+### Procedure
+
+```bash
+# 0. After the close + after-hours settlement, on a non-FOMC/non-T+1 day.
+#    Deploy first: the gate, G_HALT_CRITERIA.md, and the taxonomy status swap.
+#
+#    The taxonomy swap is a two-line edit in shared/strategy_taxonomy.py,
+#    committed and pulled like any code change (Guard 6 verifies it):
+#      - the StrategyMeta with id="g"  : status="dry_run_locked" -> status="live"
+#      - the StrategyMeta with id="bl" : status="live" -> status="dry_run_shadow"
+#    Safe to deploy BEFORE the flip: dry_run wins in live_seat_id(), so the seat
+#    does not actually move until the config flip in step 2.
+#    tests/test_flip_g_scripts_2026_12_07.py pins that at most ONE paper
+#    strategy declares status="live", so a half-done swap fails the suite.
+gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot   --command="sudo -u calypso bash -c 'cd /opt/calypso && git pull && find bots shared -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null; echo Cache cleared'"
+
+# 1. Fresh smoke TODAY (ET)
+gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot   --command="sudo systemctl start broker-paper-smoke"
+
+# 2. Run the swap
+gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot   --command="sudo bash /opt/calypso/scripts/flip_g_live.sh"
+```
+
+The script then: demotes `bl` (dry_run true, alerts off) **and restarts it first**; writes G's ack and
+`fomc_announcement_skip:true` **before** `dry_run:false`; restarts G and **auto-rolls-back if the unit
+does not come up**; repoints `agents_config.json` `read_db` → `data/variant_g/backtesting.db` (the one
+manual step every seat swap has needed — the agents do **not** follow `live_seat_id()`); restarts the
+dashboard; verifies and sends a CRITICAL Telegram.
+
+### Verify
+```bash
+gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot   --command="sudo systemctl is-active hydra_variant_g hydra_variant_bl && sudo journalctl -u hydra_variant_g -n 30 --no-pager | grep -i 'ARMED LIVE\|ACCOUNT-ASSERT\|STRANGLE stops'"
+```
+Expect `STRANGLE ARMED LIVE — undefined risk, no protective wings … contracts_per_entry=1`.
+
+### Week 1
+**1 contract every day, no intra-week scaling** (`G_HALT_CRITERIA.md` §4 scaling rule). Watch GH1
+(a stop filling at >2× its trigger) and GH3 (an open side past −$1,000 → flatten, do not wait for the
+stop). Those two are the naked-specific ones with no B analogue.
+
+### Rollback
+```bash
+# Flatten FIRST if G holds anything — the script hard-aborts unless the book is empty.
+gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot   --command="sudo systemctl stop hydra_variant_g"
+gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot   --command="sudo bash /opt/calypso/scripts/flip_g_rollback.sh"
+```
+The rollback **removes** the acknowledgement, restoring the two-key property — a stale ack would mean a
+later `dry_run=false` arms naked shorts with only one key.
+
+
 ## Appendix — Alert → Runbook map
 
 Use this table when a Telegram alert arrives and you need the matching runbook.
