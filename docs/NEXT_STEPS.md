@@ -106,8 +106,24 @@ ends 2027.**
 
 ## Pending deploy actions (Claude's, not the operator's)
 
-**Install + start variant `gf`** — committed but NOT on the VM. Must run with settlement CLOSED
-(it was pending at 21:30 ET with 4 open positions when `gf` was written):
+✅ **Variant `gf` is DEPLOYED and RUNNING** — installed 2026-12-07 22:07 ET once settlement had
+booked (22:00:30, $550.00 from expired positions). `systemctl is-enabled` = **enabled** and
+`is-active` = **active**; it logs to its own dir and reported `GH3 detector armed: alert-only,
+threshold $1000 unrealized LOSS per contract per naked side`. Fleet: **12 units active and enabled,
+0 failed.**
+
+ℹ️ ARGUS failed once at 22:07:22 ET with `hydra_variant_gf service is not running` — the install
+race (`enable --now` writes the unit file seconds before the process is up, and ARGUS polled in that
+window). Re-ran clean: **PASS, 0 warnings**, red cleared. It also **proved the new ARGUS coverage
+works** — it noticed a non-running variant within seconds of that variant existing.
+
+⚠️ **The rate-gate comparison is still OPEN.** The cumulative reading right after `gf` started was
+unchanged (62,979 acquisitions, 72.0% waited, 195 ms mean) because the market is closed and `gf`
+is sleeping in 15-minute heartbeats. **The real measurement is tomorrow during RTH** — and note the
+`/health` counters are CUMULATIVE since the broker process started, so compare a rate over a
+window, not the raw totals.
+
+The commands used, kept for the next variant install:
 
 ```bash
 # 1. pull + clear bytecode

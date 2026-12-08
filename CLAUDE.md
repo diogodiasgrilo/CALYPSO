@@ -1083,11 +1083,14 @@ Full deployment guide: [`docs/ALERTING_SETUP.md`](docs/ALERTING_SETUP.md).
 > watches it**. Variant A is deliberately absent — it is covered by ARGUS's
 > inline checks, not by `check_variant_health()`.
 
-> ℹ️ **An ARGUS `Health Check Failed` HIGH alert right after a fleet restart is
-> expected, not a fault.** It polls every 15 min and will catch the fleet
-> mid-restart; it passes again on the next cycle. Seen 2026-10-01 and again
-> 2026-11-23. Confirm with `systemctl start argus.service` once the fleet is
-> settled, then `systemctl reset-failed argus.service` to clear the red.
+> ℹ️ **An ARGUS `Health Check Failed` HIGH alert right after a fleet restart —
+> OR right after a new variant is installed — is expected, not a fault.** It
+> polls every 15 min and will catch the fleet mid-restart; it passes again on the
+> next cycle. Seen 2026-10-01, 2026-11-23, and 2026-12-07 (`hydra_variant_gf
+> service is not running`, because `enable --now` installs the unit file seconds
+> before the process is up, and ARGUS happened to poll in that window). Confirm
+> with `systemctl start argus.service` once the fleet is settled, then
+> `systemctl reset-failed argus.service` to clear the red.
 
 | Agent | Service | Schedule | Purpose |
 |-------|---------|----------|---------|
