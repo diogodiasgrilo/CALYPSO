@@ -7005,11 +7005,43 @@ class HydraStrategy(MEICStrategy):
         An empty state_date (fresh recovery, date not yet set) is allowed —
         that path is handled by _handle_idle's initial-date logic.
         """
+        return bool(
+            HydraStrategy._daily_summary_stale_reasons(state_date, today, spx_close)
+        )
+
+    # Reason codes. The log line must DERIVE which one fired rather than assert
+    # one of them — main.py's message said "stale prior-day state" (i.e. only
+    # NO_RESET) unconditionally, and on variant GF's first start it fired on
+    # NO_SPX_TODAY with state_date == today, so the line named a cause that was
+    # demonstrably absent (found 2026-12-07).
+    STALE_NO_SPX_TODAY = "no live SPX captured for today (spx_close <= 0)"
+    STALE_NO_RESET = "in-memory state belongs to a DIFFERENT day (new-day reset never fired)"
+
+    @staticmethod
+    def _daily_summary_stale_reasons(state_date: str, today: str, spx_close) -> list:
+        """The specific reason(s) a summary built from this state would be a
+        phantom row — empty list means it is safe to write.
+
+        The two reasons are INDEPENDENT and have different consequences, which
+        is why callers need to know which fired rather than just that one did:
+
+        * ``STALE_NO_SPX_TODAY`` — there is no close to record. If nothing
+          traded, nothing is lost by skipping. If something DID trade, real data
+          is being dropped (the 2026-06-05..11 C recording gap).
+        * ``STALE_NO_RESET`` — the aggregates belong to another calendar day, so
+          writing them would record yesterday's entries/P&L under today's date.
+          This is the 06-03 phantom signature proper, and skipping is always
+          correct.
+
+        An empty ``state_date`` (fresh recovery, date not yet set) is allowed —
+        that path is handled by ``_handle_idle``'s initial-date logic.
+        """
+        reasons = []
         if (spx_close or 0) <= 0:
-            return True
+            reasons.append(HydraStrategy.STALE_NO_SPX_TODAY)
         if state_date and state_date != today:
-            return True
-        return False
+            reasons.append(HydraStrategy.STALE_NO_RESET)
+        return reasons
 
     def _classification_moment(self):
         """The moment `_classify_day_type` is describing.
@@ -7115,12 +7147,18 @@ class HydraStrategy(MEICStrategy):
             # current_price is 0 at a late after-hours write) so a legitimate
             # traded day is not mis-flagged as a phantom (2026-06-11 C gap fix).
             spx_close = self._resolve_spx_close()
-            if self._daily_summary_is_stale(self.daily_state.date or "", date_str, spx_close):
+            _reasons = self._daily_summary_stale_reasons(
+                self.daily_state.date or "", date_str, spx_close
+            )
+            if _reasons:
                 logger.warning(
-                    "Skipping daily_summary DB write — stale/incomplete state "
-                    f"(state_date={self.daily_state.date or 'unset'}, today={date_str}, "
-                    f"spx_close={spx_close}). Prevents a phantom summary row; "
-                    "a clean row records after the next new-day reset."
+                    "Skipping daily_summary DB write — %s "
+                    "(state_date=%s, today=%s, spx_close=%s). Prevents a phantom "
+                    "summary row; a clean row records after the next new-day reset.",
+                    "; ".join(_reasons),
+                    self.daily_state.date or "unset",
+                    date_str,
+                    spx_close,
                 )
                 return
 

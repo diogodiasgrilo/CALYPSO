@@ -853,22 +853,66 @@ def run_bot(config: dict, dry_run: bool = False, check_interval: int = 1, config
                             # (the 2026-06-05→11 C recording gap).
                             _resolve = getattr(strategy, "_resolve_spx_close", None)
                             _spx_close = _resolve() if callable(_resolve) else strategy.current_price
-                            _summary_stale = strategy._daily_summary_is_stale(
+                            # Ask for the REASONS, not just a bool: the two
+                            # staleness signatures have different consequences and
+                            # the log must name the one that actually fired. The
+                            # old message asserted "stale prior-day state" (i.e.
+                            # only STALE_NO_RESET) unconditionally, and on variant
+                            # GF's first start it fired on STALE_NO_SPX_TODAY with
+                            # state_date == today — naming a cause that was
+                            # demonstrably absent (2026-12-07).
+                            _stale_reasons = strategy._daily_summary_stale_reasons(
                                 getattr(strategy.daily_state, "date", "") or "",
                                 now_et.strftime("%Y-%m-%d"),
                                 _spx_close,
                             )
 
-                            if (had_trading_activity or is_after_market_close) and _summary_stale:
+                            if (had_trading_activity or is_after_market_close) and _stale_reasons:
                                 # Skip the WHOLE summary (DB + Sheets + metrics) and
                                 # lock the gate so we don't retry the stale write all
                                 # evening. A clean row records after the next reset.
-                                trade_logger.log_error(
-                                    "Daily summary SKIPPED — stale prior-day state "
-                                    f"(state_date={getattr(strategy.daily_state, 'date', '') or 'unset'}, "
-                                    f"today={now_et.strftime('%Y-%m-%d')}, spx_close={strategy.current_price}). "
-                                    "Avoids a phantom summary; resets at the next day boundary."
+                                #
+                                # Severity is DERIVED from what is actually at
+                                # stake, not fixed:
+                                #   • STALE_NO_RESET present  -> the 06-03 phantom
+                                #     signature; real aggregates belong to another
+                                #     day. Always ERROR.
+                                #   • trading activity today  -> a day that traded
+                                #     is losing its summary (the 2026-06-05..11 C
+                                #     recording gap). ERROR.
+                                #   • otherwise               -> nothing traded and
+                                #     there is no close to record, so NOTHING IS
+                                #     LOST. That is a brand-new variant's first
+                                #     start, or a start after the close. WARNING.
+                                _no_reset = strategy.STALE_NO_RESET in _stale_reasons
+                                _loses_data = _no_reset or had_trading_activity
+                                _px_note = ""
+                                if (_spx_close or 0) != (strategy.current_price or 0):
+                                    # These differ exactly when _resolve_spx_close
+                                    # recovered (or failed to recover) a close that
+                                    # the live price no longer holds — which is the
+                                    # whole reason the resolver exists. Report the
+                                    # value the DECISION used, and the live one
+                                    # beside it, rather than silently printing the
+                                    # other variable as the old line did.
+                                    _px_note = f", live current_price={strategy.current_price}"
+                                _msg = (
+                                    "Daily summary SKIPPED — "
+                                    + "; ".join(_stale_reasons)
+                                    + f" (state_date={getattr(strategy.daily_state, 'date', '') or 'unset'}"
+                                    + f", today={now_et.strftime('%Y-%m-%d')}"
+                                    + f", spx_close={_spx_close}{_px_note}"
+                                    + f", traded_today={had_trading_activity})"
+                                    + (" Real aggregates are being discarded — investigate."
+                                       if _loses_data
+                                       else " Nothing traded and there is no close to record,"
+                                            " so no data is lost.")
+                                    + " Resets at the next day boundary."
                                 )
+                                if _loses_data:
+                                    trade_logger.log_error(_msg)
+                                else:
+                                    trade_logger.log_event(_msg, level="WARNING")
                                 daily_summary_sent_date = today_date
                             elif had_trading_activity or is_after_market_close:
                                 trade_logger.log_event("Settlement complete - sending daily summary...")

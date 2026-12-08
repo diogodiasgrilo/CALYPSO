@@ -9,6 +9,51 @@ Account: paper only on this branch. Saxo Bank has been removed end-to-end
 — see Version History 2.0.0-rc.1 and `docs/migration/HYDRA_STANDALONE_REWRITE_PLAN.md`.
 
 
+### 2026-12-08 — the daily-summary skip line named a cause that was
+### demonstrably absent (three defects in one log line)
+###
+### Reported from variant GF's first start, which logged at ERROR:
+###   "Daily summary SKIPPED — stale prior-day state
+###    (state_date=2026-12-07, today=2026-12-07, spx_close=0.0)"
+###
+### `_daily_summary_is_stale` returns True for TWO INDEPENDENT reasons, and the
+### message hard-coded the second one:
+###   1. The two dates printed are IDENTICAL, so the new-day reset had NOT
+###      failed. It fired on "no live SPX captured for today". The line
+###      ASSERTED a cause instead of DERIVING it — the 2026-10-07 finding,
+###      again.
+###   2. It interpolated `strategy.current_price` while the predicate was
+###      evaluated with `_spx_close` (the RESOLVED close). A DIFFERENT
+###      VARIABLE — and `_resolve_spx_close` exists precisely because the two
+###      diverge. In the divergent case the old line printed the value the
+###      decision did NOT use, contradicting its own cause label.
+###   3. ERROR regardless of consequence. One severity cannot be right for both
+###      a brand-new variant with no session data (nothing is lost) and the
+###      06-03 phantom (real aggregates discarded).
+###
+### Fix: `_daily_summary_stale_reasons()` returns the specific reason(s);
+### `_daily_summary_is_stale` delegates and still returns a real bool, because
+### four existing test files compare it with `is True` / `is False` (a mutant
+### returning the list instead fails 14 tests). The message now joins the actual
+### reasons, reports the close the decision used (plus the live price beside it
+### when they differ), states `traded_today`, and DERIVES severity: ERROR when
+### STALE_NO_RESET fired or the day traded — i.e. when something is genuinely
+### lost — and WARNING otherwise. The sibling DB-write call site, which already
+### printed the right variable, now names its reason too.
+###
+### Tests: tests/test_summary_skip_names_its_cause_2026_12_07.py (30).
+### Mutation-verified: restoring the asserted cause fails 2, printing
+### current_price again 1, a fixed ERROR severity 2, dropping
+### had_trading_activity from the loss test 1, making the two reason strings
+### indistinguishable 2, and returning the list instead of a bool 14.
+###
+### ⚠️ My own first version of the "old wording is gone" test searched main.py's
+### TEXT and failed on this very entry's explanatory comment, which quotes the
+### retired string. A text search cannot tell a live literal from a comment
+### about it — and in the presence-asserting direction that mistake passes
+### SILENTLY. The call-site tests now read string literals and f-string
+### references off the AST.
+
 ### 2026-12-07 (part 2) — the operator's four decisions executed, and a DATED
 ### SILENT FAILURE found 25 days out: the FOMC calendar ran out at 2026-12-31
 ###
