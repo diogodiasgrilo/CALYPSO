@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     # seat satisfied only because its display_name happened to be the single
     # letter "B". test_the_fallback_label_names_the_live_seat asserts the
     # prefix, so an id-first label ("G · LIVE …") fails it.
-    primary_label: str = "Strangle (0DTE Naked) · LIVE — undefined risk, 1 contract"
+    primary_label: str = "Strangle (0DTE Naked) · LIVE · 1 contract"
     bot_config_file: Path = Path("/opt/calypso/bots/hydra/config/config_variant_g.json")
     hydra_state_file: Path = Path("/opt/calypso/data/variant_g/hydra_state.json")
     hydra_metrics_file: Path = Path("/opt/calypso/data/variant_g/hydra_metrics.json")
@@ -209,7 +209,7 @@ class Settings(BaseSettings):
     variant_g_backtesting_db: Path = Path("/opt/calypso/data/variant_g/backtesting.db")
     variant_g_log_file: Path = Path("/opt/calypso/logs/hydra_variant_g/bot.log")
     variant_g_config_file: Path = Path("/opt/calypso/bots/hydra/config/config_variant_g.json")
-    variant_g_label: str = "Strangle (0DTE Naked) · LIVE — undefined risk, 1 contract"
+    variant_g_label: str = "Strangle (0DTE Naked) · LIVE · 1 contract"
 
     # Variant GF — the FOMC-event shadow of G (added 2026-12-07). Identical
     # strategy to G apart from fomc_announcement_skip=false; permanently dry-run.

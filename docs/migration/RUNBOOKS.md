@@ -1104,6 +1104,19 @@ variant has **no protective wings and no loss cap**, so three things are differe
 #    strategy declares status="live", so a half-done swap fails the suite.
 gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot   --command="sudo -u calypso bash -c 'cd /opt/calypso && git pull && find bots shared -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null; echo Cache cleared'"
 
+# 0b. DEPLOY THE FRONTEND. `git pull` does NOT update what the browser is
+#     served — the dashboard UI is a BUILT artifact in
+#     dashboard/frontend/dist/, and `flip_g_live.sh` STEP 4 restarts only the
+#     BACKEND. Without this, G's own homepage still renders its naked shorts
+#     as "7280/0" (a strike of zero) after the flip, because the fix is in JSX.
+#     Zero risk, read-only, so do it BEFORE the flip rather than after.
+#     ⚠️ Copy in FIRST, then prune — `cp -r` over dist/ only ADDS, which is how
+#     a 1,054,800-byte orphan chunk from 2026-10-21 was still being served
+#     (CLAUDE.md § front-end performance budget).
+cd dashboard/frontend && npm run build && node scripts/check-bundle-budget.mjs
+gcloud compute scp --recurse dist/ calypso-bot:/tmp/dash-dist --zone=us-east1-b --project=calypso-trading-bot
+gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot   --command="sudo cp -r /tmp/dash-dist/* /opt/calypso/dashboard/frontend/dist/ && sudo chown -R calypso:calypso /opt/calypso/dashboard/frontend/dist/ && rm -rf /tmp/dash-dist"
+
 # 1. Fresh smoke TODAY (ET) — MUST be during RTH, or it writes no sentinel.
 gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot   --command="sudo systemctl start broker-paper-smoke"
 #    Confirm the sentinel is TODAY's before going further:
@@ -1140,6 +1153,24 @@ The script then: demotes `bl` (dry_run true, alerts off) **and restarts it first
 does not come up**; repoints `agents_config.json` `read_db` → `data/variant_g/backtesting.db` (the one
 manual step every seat swap has needed — the agents do **not** follow `live_seat_id()`); restarts the
 dashboard; verifies and sends a CRITICAL Telegram.
+
+### Expected UI behaviour after the flip (not defects)
+
+- **No "Compare" tab contains the live seat.** G's group `undefined_risk_0dte` is
+  `comparable=False`, so the nav shows only `0DTE Iron Condor` (A/B/C/F) and
+  `Multi-day Calendar` (D/E) — neither holds G. That is correct and deliberate: nothing in
+  the fleet shares G's P&L shape, and `gf` is G's own code with one flag flipped, so a
+  G-vs-`gf` head-to-head would be comparing a strategy with itself. Same reasoning as
+  `/longstrangle` for H. The Header suppresses the strategy label on group tabs, so no page
+  claims G's identity over a cohort it is not in.
+- **Strikes render as `7280 (naked)`, not `7280/7285`.** G has no long wing —
+  `long_*_strike` is permanently 0. Four renderers share that wording (EntryCard, the
+  dashboard side-line, the History drill-down, the legacy comparison page), coupled by
+  `src/__tests__/nakedStrikeRendering.test.tsx`.
+- **Telegram now says `Strangle (0DTE Naked)`**, not `HYDRA_BL`. `display_name` is the live
+  seat's alert identity; it is pinned per seat in `_ALERT_IDENTITY`.
+- **Header badge reads `Strangle (0DTE Naked) · LIVE · 1 contract`** in the live (green)
+  colour rather than the dry-run amber.
 
 ### Verify
 ```bash

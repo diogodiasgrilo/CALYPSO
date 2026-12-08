@@ -282,7 +282,7 @@ export function MarketContextBanner({
             <div className="label-upper mb-1">{_capitalLabel}</div>
             <div className="metric-body text-text-primary">
               {_hasCapital
-                ? `$${Math.round(avgCapitalPerDay).toLocaleString()}`
+                ? `$${Math.round(avgCapitalPerDay).toLocaleString("en-US")}`
                 : <span className="text-text-dim" title={_basis?.denominator}>—</span>}
             </div>
           </div>

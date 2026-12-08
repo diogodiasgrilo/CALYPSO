@@ -884,7 +884,16 @@ function SideLine({ tag, info }: { tag: "C" | "P"; info: SideInfo }) {
       <div>
         <span className="text-text-dim">{tag}:</span>{" "}
         <span style={{ color: strikeColor }}>
-          {info.shortStrike}/{info.longStrike}
+          {/* A STRANGLE (variant G) is WINGLESS: longStrike is permanently
+              0, so the bare short/long rendered "7280/0" — a strike of
+              zero, which reads as a spread down to nothing. G became the
+              live seat on 2026-12-11 and its data_kind is "ic_state", so
+              this is the HOMEPAGE renderer for it. Wording matches
+              EntryCard exactly: two components stating the same fact
+              differently on one page is worse than either wording alone. */}
+          {info.longStrike && info.longStrike > 0
+            ? `${info.shortStrike}/${info.longStrike}`
+            : `${info.shortStrike} (naked)`}
         </span>
         <span className="text-text-dim ml-1.5">cr ${info.credit?.toFixed(0)}</span>
       </div>
@@ -1353,8 +1362,8 @@ function LifetimeStatsTable({ agg, ids }: { agg: AggregatePayload; ids: string[]
     [
       ["Cumulative P&L", (lt) => formatPnL(lt.cumulative_pnl), "pnl"],
       ["ROI (on capital)", (lt) => `${(lt.roi_pct ?? 0) >= 0 ? "+" : ""}${(lt.roi_pct ?? 0).toFixed(2)}%`, "roi"],
-      ["Avg capital / day", (lt) => `$${Math.round(lt.avg_capital_per_day ?? 0).toLocaleString()}`, undefined],
-      ["Capital deployed", (lt) => `$${Math.round(lt.capital_deployed ?? 0).toLocaleString()}`, undefined],
+      ["Avg capital / day", (lt) => `$${Math.round(lt.avg_capital_per_day ?? 0).toLocaleString("en-US")}`, undefined],
+      ["Capital deployed", (lt) => `$${Math.round(lt.capital_deployed ?? 0).toLocaleString("en-US")}`, undefined],
       ["Win rate", (lt) => `${(lt.win_rate * 100).toFixed(1)}%`, undefined],
       ["Win / Loss days", (lt) => `${lt.winning_days} / ${lt.losing_days}`, undefined],
       ["Best day", (lt) => formatPnL(lt.best_day), "best"],
