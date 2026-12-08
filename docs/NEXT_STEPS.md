@@ -5,7 +5,7 @@
 > [`docs/migration/PROJECT_STATUS.md`](migration/PROJECT_STATUS.md) (project-wide state) and the per-effort
 > design docs.
 >
-> **Last updated: 2026-12-07 (Sun).** **Read §A-nov FIRST — it is the current state** (variant G
+> **Last updated: 2026-12-07 (Mon).** **Read §A-nov FIRST — it is the current state** (variant G
 > prepared for the live paper seat; the decision is on the operator). Then **§A-oct**, which §A-nov
 > supersedes for *current state* but which remains the fuller fleet snapshot and itself corrects
 > §A-pent's PLAN, whose #1 item reads as pending but shipped weeks ago. Then §A-sept for the live-seat
@@ -17,7 +17,7 @@
 
 ---
 
-# §A-nov. WHERE WE ARE — 2026-12-07 (Sun). READ THIS BEFORE §A-oct.
+# §A-nov. WHERE WE ARE — 2026-12-07 (Mon). READ THIS BEFORE §A-oct.
 
 **Live paper seat: still `bl`.** Nothing has been promoted. What changed today is that
 **variant G is now PREPARED for the seat and the decision is on the operator**, not on more
