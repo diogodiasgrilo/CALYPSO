@@ -273,7 +273,10 @@ from shared.event_calendar import (
     is_fomc_t_plus_one,
     get_next_fomc_date,
     is_fomc_approaching,
+    has_fomc_data,
     FOMC_DATES_2026,
+    FOMC_DATES_2027,
+    FOMC_COVERAGE_LAST_YEAR,
     is_opex_week,
     get_economic_events_for_date,
 )
@@ -308,7 +311,8 @@ __all__ = [
     'MarketStatusMonitor',
     # Event Calendar (FOMC dates - single source of truth)
     'get_fomc_dates', 'get_fomc_announcement_dates', 'is_fomc_meeting_day',
-    'is_fomc_announcement_day', 'is_fomc_t_plus_one', 'get_next_fomc_date', 'is_fomc_approaching', 'FOMC_DATES_2026',
+    'is_fomc_announcement_day', 'is_fomc_t_plus_one', 'get_next_fomc_date', 'is_fomc_approaching',
+    'has_fomc_data', 'FOMC_DATES_2026', 'FOMC_DATES_2027', 'FOMC_COVERAGE_LAST_YEAR',
     'is_opex_week', 'get_economic_events_for_date',
     # Data Recorder (real-time SQLite writes from trading loop)
     'DataRecorder',

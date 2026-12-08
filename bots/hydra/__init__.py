@@ -9,6 +9,127 @@ Account: paper only on this branch. Saxo Bank has been removed end-to-end
 — see Version History 2.0.0-rc.1 and `docs/migration/HYDRA_STANDALONE_REWRITE_PLAN.md`.
 
 
+### 2026-12-07 (part 2) — the operator's four decisions executed, and a DATED
+### SILENT FAILURE found 25 days out: the FOMC calendar ran out at 2026-12-31
+###
+### Operator answers: adopt the halt criteria as drafted (Claude to commit),
+### flip Fri 12-11 after the close for a clean Mon 12-14 start, build the FOMC
+### shadow now, and make GH3 alert-only.
+###
+### 1. 🔴 shared/event_calendar.py had NO DATA PAST 2026, and said nothing.
+###    ``FOMC_DATES.get(year, [])`` returns an empty list for an unknown year,
+###    so from 2027-01-01 every ``is_fomc_announcement_day()`` call would have
+###    answered False and EVERY FOMC skip in the fleet would have gone inert
+###    without a single log line: A/B/C's ``fomc_announcement_skip``, the
+###    ``fomc_t1_skip_enabled`` blackout on every variant, variant G's
+###    live-seat skip (the whole G-1 resolution shipped hours earlier), and
+###    ``flip_g_live.sh`` Guard 5 — which would then have waved G live into a
+###    Fed announcement. Found while computing when the new FOMC shadow would
+###    first produce unique data.
+###
+###    Fixed three ways, because adding dates alone would leave the class open:
+###      - FOMC_DATES_2027 added, verified against the Fed's own calendar page
+###        (8 meetings; the originally-announced Dec 7-8 meeting was DROPPED in
+###        the revised schedule and is deliberately absent — an older source
+###        would re-add it).
+###      - An unknown year now logs an ERROR once per year naming the
+###        CONSEQUENCE ("every FOMC skip in the fleet is INERT") and where to
+###        get the dates, not merely that data is missing.
+###      - ``has_fomc_data(year)`` so a caller can tell "not an FOMC day" from
+###        "we have no idea". Guard 5 now uses it and FAILS CLOSED, checking
+###        both the session's year AND the previous day's year (T+1 reads
+###        backwards across a year boundary).
+###
+###    ⚠️ Oct 26-27 2027 is a "Monetary Policy Strategy Meeting" with NO policy
+###    decision, so its day 2 is excluded from the announcement list via
+###    NO_POLICY_DECISION_DATES — kept as an explicit exclusion rather than by
+###    omitting the meeting, so the informational ``is_fomc_meeting_day`` still
+###    sees a meeting that is really happening. Treating it as an announcement
+###    would ALSO black out Oct 28 via T+1, costing two sessions a year for an
+###    event that does not occur. 2027 therefore has 8 meetings and 7
+###    announcement days.
+###
+### 2. GH3 implemented as an ALERT-ONLY detector (StrangleStrategy).
+###    Never closes anything. CRITICAL Telegram when live; a distinct
+###    GH3-DRYRUN log line in dry-run so there is no alert noise about a
+###    simulated position. Wrapped so a detector fault can never break the stop
+###    path, and it LOGS that fault rather than swallowing it.
+###
+###    🔑 THE QUANTITY IS A LOSS, NOT A COST-TO-CLOSE, and getting this wrong
+###    was a live possibility rather than a hypothetical: my own first draft of
+###    the GH3 row said "cost-to-close". Measured on G's 131 entries, the LOSS
+###    form fires 0 times (peak ever $302.50) while the cost-to-close form
+###    would fire on 6 put sides — every one a HEALTHY HIGH-CREDIT DAY.
+###    Worked example, 2026-11-19 E#1 put: credit $1,555, cost-to-close peak
+###    $1,625, actual worst unrealized loss $70, realized -$195. The
+###    cost-to-close reading would have called that side $1,625 under water.
+###    ⚠️ ``entry_mae_mfe.mae_value`` IS the cost-to-close form
+###    (= MAX(spread_value); mfe_value = MIN(spread_value)). "Max Adverse
+###    Excursion" reads like a loss and is not one. Same defect family as GEX
+###    printing STRIKES into a contracts slot and "SPX DELAYED" about a SPY
+###    quote: right number, wrong unit.
+###
+###    GH3's expected production firing rate is ZERO and that is correct BY
+###    CONSTRUCTION — the per-side stop triggers at credit + buffer ($75-$250),
+###    so $1,000 of unrealized loss is unreachable unless the stop FAILED to
+###    execute. It is a stop-failure backstop, not an adverse-move trigger. A
+###    detector that never fires is indistinguishable from a broken one, so it
+###    logs its armed threshold at startup in BOTH modes and the tests make it
+###    fire rather than resting on production silence.
+###
+### 3. Variant GF — the FOMC-event shadow of G (new variant, permanently
+###    dry-run). Identical StrangleStrategy code and identical parameters to G
+###    with exactly ONE difference, ``fomc_announcement_skip=false``, so the
+###    event-day data the G-1 split gives up on the live seat is still
+###    recorded at zero risk.
+###    ⚠️ NOT an independent strategy: on all but the ~7-8 announcement days a
+###    year it is a REDUNDANT COPY of G, so a GF-vs-G comparison compares a
+###    strategy with itself. Its first UNIQUE observation is 2027-01-27 at the
+###    earliest — 2026-12-09 is NOT one, because G is still dry-run with the
+###    flag false that day and records it too.
+###    Runs api_pacing_multiplier 4.0, the slowest heartbeat in the fleet,
+###    because the shared IBKR rate gate measured 72% of 62,946 calls waiting
+###    with a 195ms mean on 2026-12-07 and a 10th process is a real cost.
+###    Wired into the taxonomy, both NIGHTLY AUDIT variant lists, the dashboard
+###    settings, and all four CLAUDE.md fleet commands including the EMERGENCY
+###    STOP — pinned by a test that derives the requirement from the taxonomy,
+###    because this repo has recorded a fleet list written without a variant
+###    FOUR times.
+###
+### 4. 🔴 ARGUS was NOT health-checking the LIVE PAPER SEAT, for ~2 months.
+###    Found while adding GF to the fleet lists. services/argus/health_check.sh
+###    had VARIANT_IDS=("b" "c" "d" "e" "f" "g") — no "bl" (live seat since
+###    2026-10-09) and no "h" (created 2026-09-23). The HEALTH MONITOR was
+###    watching a dry-run shadow and not the bot placing real paper orders.
+###    The list's own comment claimed "all six are watched regardless so a
+###    future live-seat swap needs no code change here"; that promise failed on
+###    the very next swap because `bl` was a NEW id, not one of the six — a
+###    comment asserting a property it did not have.
+###    FIFTH recorded instance of this defect (2026-09-19 emergency stop;
+###    ab63407 GCS backup; 2026-11-16 the GATING audit; 2026-11-22 eight
+###    runbook stop commands; this). Now pinned against the taxonomy, so a new
+###    variant fails a test until ARGUS watches it.
+###
+### Tests: test_gh3_naked_exposure_2026_12_07.py (25),
+### test_fomc_calendar_coverage_2026_12_07.py (28),
+### test_variant_gf_shadow_2026_12_07.py (22). Mutation-verified against the
+### real files: GH3's cost-to-close form 1, a missing dedup 1, an unscaled
+### threshold 1, alerting on a stopped side 1, a swallowed detector fault 1, a
+### detector that breaks the stop path 1; dropping 2027 from the calendar 10,
+### dropping the October exclusion 3, a silent missing-year 3, per-call spam 1,
+### re-adding the dropped Dec-2027 meeting 3; GF drifting from G 1, GF carrying
+### the acknowledgement 2, GF's one flag set wrong 1, GF dropped from the
+### emergency stop 1, GF dropped from the gating audit 2.
+###
+### Two of my own errors, recorded because both are the file's own lesson:
+###   - I updated a comment to claim the announcement list filtered
+###     NO_POLICY_DECISION_DATES and did not change the return statement. The
+###     comment asserted behaviour the code did not have.
+###   - GH3's ``value <= 0`` guard is DEFENSIVE, NOT DECISIVE: mutation showed
+###     deleting it fails nothing, because with value <= 0 the loss is -credit
+###     and a short premium's credit is never negative. Both the comment and
+###     the test now say so, rather than implying the guard is load-bearing.
+
 ### 2026-12-07 — variant G (undefined risk) prepared for the live paper seat:
 ### a two-key arming gate, its own halt criteria, and the flip/rollback pair
 ###

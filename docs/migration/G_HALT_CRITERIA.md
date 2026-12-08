@@ -108,7 +108,49 @@ overshoot is absorbed by the wing, for G it is absorbed by the account.
 The marginal cost of a stopped side at the worst observed is ≈ **−$300**. This ladder is the basis
 for GH2 below.
 
-### 3.3 Session and run statistics
+### 3.3 GH3 is a stop-FAILURE backstop, and its expected firing rate is ZERO
+
+Measured over **all 131 entries / 261 sides**, peak unrealized loss per side
+(`MAX(spread_value) − side_credit`, from `spread_snapshots` joined to `trade_entries`):
+
+| | peak unrealized LOSS per side |
+|---|---|
+| worst ever | **$302.50** (2026-11-10 E#1 put) |
+| at the $1,000 threshold | **0 of 131 entries fire** |
+| at $600 | 0 |
+
+**Zero is the correct answer, and it is structural rather than lucky.** The per-side stop triggers at
+`credit + buffer`, so the loss *at the trigger* is ≈ the buffer — **$75–$250**. A side physically
+cannot accumulate $1,000 of unrealized loss unless the stop **failed to execute**: broker down, order
+rejected, `orders` breaker open. GH3 is therefore **not** an adverse-move trigger (the stop is that);
+it is the backstop for the stop itself, and the measured $302.50 peak is just buffer plus sampling
+jitter.
+
+🔴 **The trap, and why this section exists: `entry_mae_mfe.mae_value` is NOT a loss.** "Max Adverse
+Excursion" reads like "worst loss", but the column holds `MAX(spread_value)` — the worst
+**cost-to-close** — and `mfe_value` holds `MIN(spread_value)`. On a *credit* structure the two differ
+by the whole credit. Worked example, 2026-11-19 E#1 put:
+
+| | |
+|---|---|
+| `put_credit` | $1,555.00 |
+| `mae_value` = `MAX(put_spread_value)` | $1,625.00 |
+| **actual worst unrealized loss** | **$70.00** |
+| stop `trigger_level` / `actual_debit` / `net_pnl` | $1,705 / $1,750 / **−$195** |
+
+Reading `mae_value` as a loss would say that side was $1,625 under water when it was $70 under water
+on a day it collected $1,555 of premium. **A GH3 written on cost-to-close instead of loss would have
+fired on 6 put sides** (`mae_value ≥ $1,000`), every one of them a *healthy high-credit day* — a pure
+false-alarm generator — while still missing the real hazard. That is the defect this project has
+recorded repeatedly in other guises (GEX printing strikes into a contracts slot; "SPX DELAYED" about
+a SPY quote): **the number was right, the unit was wrong.** An earlier draft of GH3 said
+"cost-to-close"; it is corrected above.
+
+⚠️ **Consequence for monitoring:** a detector that has never fired is indistinguishable from a broken
+one. GH3's alert-only implementation therefore logs its armed threshold at startup and is pinned by
+tests that make it fire, rather than resting on production silence as evidence it works.
+
+### 3.4 Session and run statistics
 
 ```
 73 sessions · 67 traded · 1 contract · no metrics epoch
@@ -137,7 +179,7 @@ Any one. Halting is `systemctl stop hydra_variant_g` — **never `kill`** (§6).
 |---|---|---|---|
 | **GH1** | A stopped side's debit exceeds **2× its own trigger level** | ratio, any side | **Self-normalising and structural** — a ratio to a number the bot committed to *before* entry, so it is independent of zone, credit and side, and **does not move as the sample grows**. It asks the only question that matters for a naked short: did the exit contain the position? Measured: **3 of 113 (2.7%)** — 3.2×, 2.88×, 2.16×, all call-side. |
 | **GH2** | Realized loss in one session | **≤ −$900** | **Structural, from §2:** 3 tolerated sides × $250 worst-zone buffer = $750, plus the **measured** mean overshoot ($46 × 3 = $138) = $888 → −$900. Deliberately **not** "k × worst observed", the definition `LIVE_HALT_CRITERIA.md` §2 records as *guaranteed* to break. Measured: breached by **2 of 73** sessions — −$1,191.30 (2026-11-04) and −$923.80 (2026-11-16), both inside the same mid-November drawdown. |
-| **GH3** | Any **open** naked side whose unrealized cost-to-close exceeds | **−$1,000** | The manual override for when the stop is **not working**. ≈ 4× the worst-zone buffer and ≈ 2× the worst realized side (−$487.50). Do not wait for the stop; flatten that side through the broker. This row has **no B analogue** — B's wing makes it unnecessary. |
+| **GH3** | An **open** naked side's unrealized **LOSS** — `cost_to_close − credit_received_for_that_side` — exceeds | **−$1,000** | The manual override for when the stop is **not working**. ≈ 4× the worst-zone buffer and ≈ 2× the worst realized side (−$487.50). Do not wait for the stop; flatten that side through the broker. **No B analogue** — B's wing makes it unnecessary. ⚠️ **Read the quantity exactly: LOSS, not cost-to-close.** See §3.4. |
 | **GH4** | Cumulative realized loss, week 1 | **≤ −$1,800** | 2 × GH2: two GH2-class sessions in one week is a week unlike anything in the record. Measured: **2 of 69** rolling 5-session windows would have breached — −$2,437.30 (11-16..11-20) and −$2,164.40 (11-13..11-19) — which are **overlapping views of one episode**, not two independent bad weeks. |
 | **GH5** | Margin utilisation during RTH | **> 25%** | ≈ 24× the measured peak (**1.05%**). A naked short's requirement expands as it goes against you; crossing this means the broker is repricing the risk far beyond anything observed. Read `margin_utilization_pct` on `trade_entries`, or broker `/health`. |
 | **GH6** | SPX moves beyond the short strike on **both** sides in one session | any | **Measured: ALL SIX of G's worst sessions stopped both a call AND a put side** (11-04, 11-16, 10-08, 09-24, 11-17, 09-16), and five of the six stopped all four sides. A two-sided breach means the day whipsawed through both naked legs, which is G's characteristic bad day — and there is no wing on either side to bound it. This is a *descriptive* trigger, not a dollar one: it can fire before the loss reaches GH2. |

@@ -72,7 +72,7 @@ TOL = 0.01
 # been written without the live seat (the emergency stop, 2026-09-19; the GCS
 # DB backup, ab63407), so: when a variant is added, grep for every list that
 # names the others and add it to ALL of them.
-VARIANTS = ["", "bl", "b", "c", "d", "e", "f", "g", "h"]
+VARIANTS = ["", "bl", "b", "c", "d", "e", "f", "g", "gf", "h"]
 
 
 def _ro(p: Path):

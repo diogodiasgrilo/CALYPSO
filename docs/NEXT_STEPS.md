@@ -77,12 +77,68 @@ one shared paper account and chose the **same short strike on 42% of shared sess
 picked P 7175 on 2026-12-07). IBKR merges at `(conid, side)` while `bl` reconciles on
 `(conid, quantity)`. `bl` must be demoted first; the script enforces the order.
 
+## Executed the same evening — the operator's four decisions
+
+1. **Halt criteria ADOPTED** as drafted (`a01c44b9` + approval commit `ba3693eb`). No threshold
+   changed at adoption. Guard 4 now finds the approval commit, so the flip is unblocked.
+2. **GH3 built as an ALERT-ONLY detector** — CRITICAL Telegram when live, a `GH3-DRYRUN` log line
+   in dry-run, and it never closes anything. 🔑 **The quantity is a LOSS, not a cost-to-close**,
+   and my own first draft of the GH3 row said cost-to-close: the loss form fires **0 times** in
+   G's 131 entries while the cost-to-close form would fire on **6 put sides, every one a healthy
+   high-credit day**. ⚠️ `entry_mae_mfe.mae_value` IS the cost-to-close form — see the CLAUDE.md
+   callout.
+3. **Variant `gf` built** — G's code with `fomc_announcement_skip=false`, permanently dry-run, so
+   the event-day data the G-1 split gives up is still recorded. ⚠️ **Not an independent strategy**
+   and its first *unique* observation is **2027-01-27 at the earliest** (12-09 is not one: G is
+   still dry-run with the flag false that day and records it too).
+4. **Flip scheduled for Fri 2026-12-11 after the close → live Mon 2026-12-14.**
+
+## 🔴 Found while doing it: the FOMC calendar ran out, silently, 25 days out
+
+`shared/event_calendar.py` had **no data past 2026-12-31**, and `FOMC_DATES.get(year, [])`
+returned an empty list rather than complaining. From **2027-01-01** `is_fomc_announcement_day()`
+would have answered **False for every day**, making A/B/C's `fomc_announcement_skip`, the T+1
+blackout fleet-wide, **and the G-1 resolution shipped hours earlier** all inert — plus
+`flip_g_live.sh` Guard 5 would have waved G live into a Fed announcement. 2027 is now in (verified
+against the Fed's own page), an unknown year logs an ERROR naming the consequence, and Guard 5
+fails closed via the new `has_fomc_data()`. **This table needs extending every year; coverage now
+ends 2027.**
+
+## Pending deploy actions (Claude's, not the operator's)
+
+**Install + start variant `gf`** — committed but NOT on the VM. Must run with settlement CLOSED
+(it was pending at 21:30 ET with 4 open positions when `gf` was written):
+
+```bash
+# 1. pull + clear bytecode
+gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot \
+  --command="sudo -u calypso bash -c 'cd /opt/calypso && git pull && find bots shared -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null; echo Cache cleared'"
+# 2. data + log dirs
+gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot \
+  --command="sudo -u calypso mkdir -p /opt/calypso/data/variant_gf/state_snapshots /opt/calypso/logs/hydra_variant_gf"
+# 3. install the unit, ENABLE it (variant H was once found running but disabled,
+#    i.e. it would not have survived a reboot), and start it
+gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot \
+  --command="sudo cp /opt/calypso/deploy/hydra_variant_gf.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now hydra_variant_gf && sleep 10 && sudo systemctl is-enabled hydra_variant_gf && sudo systemctl is-active hydra_variant_gf"
+# 4. RE-MEASURE the rate gate — it was 72% waiting / 195ms mean BEFORE a 10th process
+gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot \
+  --command="curl -s http://127.0.0.1:8788/health"
+```
+
+⚠️ **No broker restart is needed** — `gf` touches no `shared/` code the broker imports beyond
+`event_calendar`, which the broker does not use. ⚠️ **Do not restart any `hydra*` unit for this**;
+installing a new unit does not require restarting the others.
+
+**If the rate gate degrades materially**, `gf`'s value is latent until 2027-01-27 anyway, so
+stopping it until mid-January is a legitimate response — prefer that over lowering the other
+variants' pacing.
+
 ## NEXT — what is on the operator, in order
 
-1. **Read and adopt `G_HALT_CRITERIA.md`** with the approval commit in its §8. **Guard 4
-   refuses to flip without it** — a draft is not a control.
+1. ✅ ~~Adopt `G_HALT_CRITERIA.md`~~ — **DONE** 2026-12-07 (`ba3693eb`), on your instruction.
 2. **Deploy the taxonomy status swap** (`g` → `live`, `bl` → `dry_run_shadow`; the exact edit is
-   in RB-11 step 0). Safe to deploy early — `dry_run` wins in `live_seat_id()`.
+   in RB-11 step 0). Held deliberately until Friday so the VM stays truthful; `dry_run` wins in
+   `live_seat_id()`, so it is safe to deploy early if preferred.
 3. **Pick the day.** ⚠️ **FOMC is Wednesday 2026-12-09**, T+1 is Thursday. Earliest clean window
    is **Friday 2026-12-11 after the close → live Monday 2026-12-14**. Guard 5 enforces this.
 4. **Fresh same-ET-day paper smoke**, then run `flip_g_live.sh`.
@@ -90,9 +146,11 @@ picked P 7175 on 2026-12-07). IBKR merges at `(conid, side)` while `bl` reconcil
    >2× its trigger) and **GH3** (an open side past −$1,000 → flatten, do not wait for the stop)
    — the two naked-specific triggers with no B analogue.
 
-⚠️ **Open and deliberately NOT built:** the dry-run G shadow that would keep harvesting FOMC
-event days after the split. It is a new variant (taxonomy row, registry row, config, unit), so
-it was not built unasked. Cost of leaving it: ~8 event days/yr of data.
+✅ **The dry-run FOMC shadow is now BUILT** (variant `gf`) — see item 3 above. It is committed but
+**not yet started on the VM**: settlement was pending at 21:30 ET when it was written, and no unit
+is restarted with settlement open. Start it after settlement, then **re-measure the rate gate**
+(`/health` → `rate_gate`): it was already at **72% of 62,946 calls waiting, mean 195 ms** before a
+10th process was added, which is why `gf` runs the slowest heartbeat in the fleet (4.0).
 
 ℹ️ Unchanged by today's work: the **measurement clock is 0/15** (broken 2026-12-07 by that
 day's deploy), and real-money funding stays **deferred** per the 2026-11-22 decision.

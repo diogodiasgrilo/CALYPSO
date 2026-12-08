@@ -79,7 +79,9 @@ ev=$(runuser -u calypso -- "$VENV" - <<'PY' 2>/dev/null || echo ERR
 import sys
 sys.path.insert(0, "/opt/calypso")
 from datetime import timedelta
-from shared.event_calendar import is_fomc_announcement_day, is_fomc_t_plus_one
+from shared.event_calendar import (
+    has_fomc_data, is_fomc_announcement_day, is_fomc_t_plus_one,
+)
 from shared.market_hours import get_us_market_time
 today = get_us_market_time().date()
 # The flip runs after the close, so the FIRST live session is a LATER day.
@@ -87,10 +89,23 @@ nxt = today + timedelta(days=1)
 while nxt.weekday() >= 5:
     nxt += timedelta(days=1)
 bad = []
-if is_fomc_announcement_day(nxt):
-    bad.append("first live session %s is an FOMC ANNOUNCEMENT day" % nxt)
-if is_fomc_t_plus_one(nxt):
-    bad.append("first live session %s is FOMC T+1" % nxt)
+# A False from is_fomc_announcement_day means EITHER "not an FOMC day" OR
+# "the calendar has no data for that year" — and before 2026-12-07 the second
+# case was silent. Check coverage explicitly, or this guard waves through every
+# day of an uncovered year. T+1 reads the PREVIOUS day, which can fall in the
+# prior year, so both years must be covered.
+for y in {nxt.year, (nxt - timedelta(days=1)).year}:
+    if not has_fomc_data(y):
+        bad.append(
+            "the FOMC calendar has NO DATA for %d, so the event check cannot "
+            "answer and every FOMC skip in the fleet is inert — add "
+            "FOMC_DATES_%d to shared/event_calendar.py" % (y, y)
+        )
+if not bad:
+    if is_fomc_announcement_day(nxt):
+        bad.append("first live session %s is an FOMC ANNOUNCEMENT day" % nxt)
+    if is_fomc_t_plus_one(nxt):
+        bad.append("first live session %s is FOMC T+1" % nxt)
 print("BAD:" + "; ".join(bad) if bad else "OK %s" % nxt)
 PY
 )

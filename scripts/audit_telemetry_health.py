@@ -69,7 +69,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # existed and neither was revisited when the seat moved. Pinned by
 # tests/test_fleet_audit_live_seat_and_crash_isolation_2026_11_16.py, which
 # asserts the live seat from the taxonomy rather than the string "bl".
-VARIANTS = ["", "bl", "b", "c", "d", "e", "f", "g", "h"]
+VARIANTS = ["", "bl", "b", "c", "d", "e", "f", "g", "gf", "h"]
 
 # Set when the dashboard baseline cannot be read, so a skipped check is
 # reported rather than passing silently as 'ok'.

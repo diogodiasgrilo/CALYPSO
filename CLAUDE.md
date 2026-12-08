@@ -77,7 +77,7 @@ bots/
     strangle_strategy.py      # G "Strangle" (registry strangle, class StrangleStrategy — undefined-risk naked 0DTE strangle, requires_protective_wings=False; dry-run-locked)
     dc_recorder.py            # calendar DataRecorder → isolated dc_calendar.db (separate from the shared backtesting.db)
     dc_status.py              # calendar status renderer (reads dc_open_trades.json sidecar + dc_outcomes)
-    config/                   # config.json + config_variant_{b,bl,c,d,e,f,g,h}.json (config.json gitignored)
+    config/                   # config.json + config_variant_{b,bl,c,d,e,f,g,gf,h}.json (config.json gitignored)
   # On `main` only: iron_fly_0dte/, delta_neutral/, rolling_put_diagonal/, meic/
   # (kill-switched there). NOT on this branch. D/E are calendar SUBCLASSES inside
   # bots/hydra/ (CalendarStrategyBase), NOT restored sibling bots.
@@ -389,6 +389,25 @@ Delays entry up to `calm_entry_max_delay_min` (default 5 min) when SPX moved mor
   ⚠️ **F and G have it FALSE and DO trade announcement days** — including G, the undefined-risk naked
   strangle. See `docs/NEXT_STEPS.md` §A-bis-2.
 - **FOMC T+1 Blackout:** ENABLED (`fomc_t1_skip_enabled: true`) — skip all entries the day after a FOMC announcement.
+
+> 🔴 **Every FOMC switch above depends on a HARDCODED DATE TABLE, and it had no data past
+> 2026-12-31 — silently (found + fixed 2026-12-07).** `shared/event_calendar.py` holds
+> `FOMC_DATES_<year>` lists and `FOMC_DATES.get(year, [])` returned an **empty list** for an
+> unknown year. From **2027-01-01** `is_fomc_announcement_day()` would therefore have answered
+> **False for every day**, making A/B/C's `fomc_announcement_skip`, the T+1 blackout on every
+> variant, and variant G's live-seat skip **all inert without one log line** — 25 days away when
+> it was found. 2027 is now in (8 meetings, verified against the Fed's calendar page), an unknown
+> year logs an **ERROR naming the consequence**, and `has_fomc_data(year)` lets a caller tell
+> *"not an FOMC day"* from *"we have no idea"* — which a bare `False` cannot.
+>
+> ⚠️ **This table needs extending every year.** Coverage currently ends **2027**
+> (`FOMC_COVERAGE_LAST_YEAR`). Source:
+> <https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm>.
+>
+> ℹ️ **Oct 26-27 2027 is a "Monetary Policy Strategy Meeting" with NO policy decision**, so its
+> day 2 is excluded from the announcement list (`NO_POLICY_DECISION_DATES`) — treating it as one
+> would also black out Oct 28 via T+1, costing two sessions for an event that does not happen.
+> So 2027 has **8 meetings but 7 announcement days**.
 - **FOMC T+1 Call-Only (MKT-038):** legacy, DISABLED. Code preserved as fallback when `fomc_t1_skip_enabled` is false.
 - **Base-Entry Down-Day Call-Only:** DISABLED (`base_entry_downday_callonly_pct: null`) — negative EV in A/B sweep (Feb–Apr 2026).
 - **Early Close (MKT-018):** DISABLED. Hold-to-expiry. Code preserved (set `early_close_enabled: true` to re-enable).
@@ -628,7 +647,7 @@ overwrites the paper credentials the live seat is trading on. Procedure:
 
 ## Variant Comparison (Dry-Run Head-to-Head, One Live Seat)
 
-**9 parallel HYDRA processes** run concurrently (A, `bl`, `b`, C, D, E, F, G, H — this said "up to 7" until 2026-10-09, before H and `bl` existed), clustered into **3 comparability groups** by `shared/strategy_taxonomy.py` — `ic_0dte` (credit, members A/B/C/F), `calendar_multiday` (debit, members D/E), and `undefined_risk_0dte` (credit, naked/undefined-risk, member G — solo, `comparable=False`, no group-comparison renderer built yet). Each variant has its own systemd unit and isolated `data/variant_<id>/*` paths via the `HYDRA_VARIANT_ID` env var. Exactly one `ic_0dte` variant holds the **live paper seat** (`dry_run=false`, `alerts.enabled=true`, `google_sheets.enabled=false` — Sheets logging is off repo-wide post-DB-migration, see the Agent Suite section) at a time — B since the 2026-07-24 swap, C before it; the rest run dry-run-shadow/dry-run-locked with alerts off so they don't pollute the canonical record. Comparability groups are **never compared together** — a credit IC's P&L, a net-debit calendar's P&L, and an undefined-risk naked strangle's P&L are apples-to-oranges, so every comparison view / `/compare` command is group-scoped.
+**10 parallel HYDRA processes** run concurrently (A, `bl`, `b`, C, D, E, F, G, **`gf`**, H — this said "up to 7" until 2026-10-09 and "9" until 2026-12-07), clustered into **3 comparability groups** by `shared/strategy_taxonomy.py` — `ic_0dte` (credit, members A/B/C/F), `calendar_multiday` (debit, members D/E), and `undefined_risk_0dte` (credit, naked/undefined-risk, members **G + `gf`**, `comparable=False`, no group-comparison renderer built yet). ⚠️ **`gf` is NOT an independent strategy and its group now having two members does not make it comparable**: it is G's code with one flag flipped (`fomc_announcement_skip=false`), so on all but the ~7–8 FOMC announcement days a year it is a redundant copy of G. Comparing G vs `gf` head-to-head is comparing a strategy with itself. Each variant has its own systemd unit and isolated `data/variant_<id>/*` paths via the `HYDRA_VARIANT_ID` env var. Exactly one `ic_0dte` variant holds the **live paper seat** (`dry_run=false`, `alerts.enabled=true`, `google_sheets.enabled=false` — Sheets logging is off repo-wide post-DB-migration, see the Agent Suite section) at a time — B since the 2026-07-24 swap, C before it; the rest run dry-run-shadow/dry-run-locked with alerts off so they don't pollute the canonical record. Comparability groups are **never compared together** — a credit IC's P&L, a net-debit calendar's P&L, and an undefined-risk naked strangle's P&L are apples-to-oranges, so every comparison view / `/compare` command is group-scoped.
 
 **Current scheme (IBKR-standalone branch):** the table below is **group-scoped** (`ic_0dte`, then `calendar_multiday`, then `undefined_risk_0dte`):
 
@@ -642,6 +661,7 @@ overwrites the paper credentials the live seat is trading on. Procedure:
 | D | `calendar_multiday` | `hydra_variant_d.service` | `DoubleCalendarStrategy` ("DC Time Machine", multi-day SPX net-debit) | multi-day (not 0DTE) | — | double calendar | dry_run_locked (**NO-GO**) — and it is the **only statistically significant result in the fleet**: on its own declared epoch (`metrics_epoch_date` 2026-07-11) **64 days, 16 entries, −$6,398.10, mean −$99.97/day, t = −2.32, 3 winning days vs 21 losing** (2026-10-09). Every other variant is indistinguishable from zero (next-largest |t| is C at 1.36); D is distinguishable and **negative**, so the NO-GO verdict rests on a test rather than a judgement call. ⚠️ **Quote the epoch figure, not the whole-history one.** A measurement earlier the same day read **t = −3.59 / −$10,225.10 / 82 days** because it ignored D's epoch — the same mistake, in the same pass, also understated C (−$6,452 vs the epoch-correct −$9,351) and overstated E (−$185.90 vs **$0.00** — E has booked nothing at all since its 2026-09-24 epoch, 0 entries in 11 days). **Every variant with a `metrics_epoch_date` must be summed from it**, or the headline number silently describes a different era than the metrics file and the dashboard do. |
 | E | `calendar_multiday` | `hydra_variant_e.service` | `SpyDoubleCalendarStrategy` ("SPY Double Calendar", multi-day SPY net-debit, from an OptionsKit video) | multi-day (not 0DTE) | — | double calendar | dry_run_locked |
 | G | `undefined_risk_0dte` | `hydra_variant_g.service` | `StrangleStrategy` (0DTE SPX short strangle — two naked shorts, `requires_protective_wings=False`, undefined risk sized by broker margin not a defined-risk floor; reuses HYDRA's scheduled-entry gating unchanged, only strike selection/placement/per-side stops are strangle-specific) | **10:45 / 11:15** — canonical 10:15/10:45/11:15 capped to 2 by the inherited VIX regime, same as A and C (verified in G's own log 2026-09-23: `capped to 2 base entries`). This row read "10:15 / 10:45 / 11:15 (same base schedule as A)" until 2026-09-23, which was wrong twice over: it showed the CANONICAL schedule where A's row shows the EFFECTIVE one, and "same as A" is true only before the cap | 1c | ±8δ-anchored symmetric OTM, no wings | dry_run_locked (**two-key gate** since 2026-12-07 — `dry_run=false` ALONE raises `ConfigError`; see below) — running since 2026-08-27. **73 sessions, 67 traded, 131 entries, lifetime +$3,922.55, mean +$58.55/traded day, t = 1.04** (re-measured 2026-12-07). G has **no `metrics_epoch_date`**, so this is its full and valid history and needs no epoch scoping — which also makes it the fleet's one exact control. ⚠️ **This figure has now moved FOUR times and has changed sign TWICE:** +$1,239.35 (09-19) → +$190.35 (09-30) → −$1,196.15 (10-09) → **+$3,922.55** (12-07). The line immediately below used to read "−$1,196.15, t = −0.55" and drew the conclusion "its edge is indistinguishable from zero" from n=21; at n=67 the point estimate is **positive and the largest in the fleet**, but **t = 1.04 is still not proof of an edge** — the honest reading has not changed, only its sign. The operator lesson is this file's own: **a dry-run lifetime P&L quoted here ages fast; re-measure before citing it.** Correlation with the live seat is **+0.021**, which is what makes G the fleet's one structurally independent candidate. Worst session −$1,191.30; max drawdown −$2,902.70; **max consecutive stop-day streak 14**; peak margin utilisation **1.05%**. ⚠️ All of it on **simulated fills**, and 113 of 113 stops filled worse than their trigger. ⚠️ `fomc_announcement_skip=false` in dry-run — **G is the only undefined-risk strategy and the only one that trades FOMC announcement days**; **G-1 was DECIDED 2026-12-07 by splitting it**: the live seat skips them, a dry-run shadow can keep harvesting them. |
+| **`gf`** | `undefined_risk_0dte` | `hydra_variant_gf.service` | `StrangleStrategy` — **the same code G runs**, one flag different | **10:45 / 11:15, and it does NOT sit out FOMC announcement days** (identical clock to G; the difference is which DAYS it trades, not which times) | 1c | identical to G | **dry_run_shadow, permanently** — created 2026-12-07 as the **FOMC-event shadow** of G. ⚠️ **Exactly ONE intentional config difference from G: `fomc_announcement_skip = false`.** It exists because blocker **G-1** was resolved by *splitting* it: the live seat stops trading Fed-announcement days and this shadow keeps recording them at zero risk (the `bl`/`B-A` control pattern). 🔑 **NOT an independent strategy** — on all but the ~7–8 announcement days a year it is a redundant copy of G, so **never quote a `gf`-vs-G comparison**; that is comparing a strategy with itself. Its first UNIQUE observation is the first announcement day *after* the live seat starts skipping, and **2026-12-09 is NOT one** (G is still dry-run with the flag false that day, so G records it too) — making it **2027-01-27 at the earliest**. Runs `api_pacing_multiplier: 4.0`, the slowest heartbeat in the fleet, because the shared IBKR rate gate measured **72% of 62,946 calls waiting (mean 195 ms)** on 2026-12-07 and a 10th process is a real cost; **re-measure `/health` → `rate_gate` after it starts.** **Can never be armed:** its config must never carry `strategy.undefined_risk_live_ack`, which `StrangleStrategy`'s two-key gate requires. |
 
 > ⚠️ **G is PREPARED for the live paper seat but NOT promoted (2026-12-07).** Four things changed;
 > no trading behaviour did. (1) The hard dry-run lock became a **two-key gate**: `dry_run=false` is
@@ -1042,6 +1062,27 @@ Full deployment guide: [`docs/ALERTING_SETUP.md`](docs/ALERTING_SETUP.md).
 > `ReadWritePaths`** — a health checker should not have write access to the
 > trading data directory, and a test rejects that specific change.
 >
+> 🔴 **ARGUS was NOT health-checking the LIVE PAPER SEAT — for ~2 months (fixed
+> 2026-12-07).** Its `VARIANT_IDS` read `("b" "c" "d" "e" "f" "g")`: **no `bl`**
+> (the live seat since 2026-10-09) and **no `h`** (created 2026-09-23). So the
+> health monitor watched a dry-run shadow and not the bot placing real paper
+> orders — the one variant whose freeze or stale state actually costs money, and
+> precisely the gap the list's own comment claimed to have closed ("all six are
+> watched regardless so a future live-seat swap needs no code change here"). That
+> promise failed on the very next swap, because **`bl` was a NEW id**, not one of
+> the six.
+>
+> ⚠️ **This is the FIFTH recorded instance of one defect** — a fleet list written
+> against the variants that existed when the line was authored: 2026-09-19 (the
+> emergency stop omitted D/E/F/G), `ab63407` (the GCS DB backup covered a shadow,
+> not the seat), 2026-11-16 (the **gating** nightly audit omitted the live seat),
+> 2026-11-22 (eight runbook stop commands named a retired seat), and now this.
+> The list is therefore no longer trusted to hand-maintenance:
+> `tests/test_variant_gf_shadow_2026_12_07.py` derives the requirement from
+> `shared/strategy_taxonomy.py`, so **a new variant fails a test until ARGUS
+> watches it**. Variant A is deliberately absent — it is covered by ARGUS's
+> inline checks, not by `check_variant_health()`.
+
 > ℹ️ **An ARGUS `Health Check Failed` HIGH alert right after a fleet restart is
 > expected, not a fault.** It polls every 15 min and will catch the fleet
 > mid-restart; it passes again on the next cycle. Seen 2026-10-01 and again
@@ -1285,6 +1326,17 @@ SQLite populated live by HYDRA's `DataRecorder` + backfilled by HOMER. Current s
 > ⚠️ **The WARNING is a downgrade, not an all-clear, and says so.** Failed attempts' legs are recorded in **no table** — only the `entries_failed` COUNT (v21) — so their strikes cannot be subtracted. Cross-check the `Unwinding N partially filled legs` lines in the log before dismissing one. Suppressing the alarm outright would blind the only **broker-sourced** check of the 2026-10-14 family (−$12,710 of phantom record from OTM expiries booked ITM off a day-stale SPX).
 | `skipped_entries` | Counterfactual (entries rejected by MKT-011) | 0–3 |
 | `entry_mae_mfe` | Max Adverse / Favorable Excursion per side | 0–6 |
+
+> 🔴 **`entry_mae_mfe.mae_value` is NOT a loss — it is the worst COST-TO-CLOSE.** The column holds
+> `MAX(spread_value)` and `mfe_value` holds `MIN(spread_value)`. On a **credit** structure the two
+> differ by the whole credit, so reading "Max Adverse Excursion" as "worst loss" overstates it by
+> the premium collected. Worked example, variant G 2026-11-19 E#1 put: `put_credit` **$1,555**,
+> `mae_value` **$1,625**, actual worst unrealized loss **$70**, realized **−$195**. Across G's 131
+> entries, peak unrealized *loss* per side is **$302.50** while 6 sides show `mae_value ≥ $1,000`
+> — every one a healthy high-credit day. **To get a loss, subtract that side's credit.** Same
+> defect family as GEX printing STRIKES into a contracts slot and "SPX DELAYED" about a SPY quote:
+> right number, wrong unit. It nearly shipped a GH3 alert that would have fired 6 times on good
+> days and still missed the hazard (see `docs/migration/G_HALT_CRITERIA.md` §3.3).
 | `shadow_entries` | OTM-based shadow selection (observation only) | 0–3 |
 | `schema_info` | Schema version | — |
 
@@ -1613,14 +1665,14 @@ gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl resta
 
 ```bash
 # Stop HYDRA + variants (broker keeps the IBKR session — strategies stop trading; session stays up)
-gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra hydra_variant_bl hydra_variant_b hydra_variant_c hydra_variant_d hydra_variant_e hydra_variant_f hydra_variant_g hydra_variant_h"
+gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra hydra_variant_bl hydra_variant_b hydra_variant_c hydra_variant_d hydra_variant_e hydra_variant_f hydra_variant_g hydra_variant_gf hydra_variant_h"
 
 # Stop just HYDRA
 gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra"
 
 # Start the broker FIRST (it owns the session the strategies depend on), then HYDRA + variants
 # (run pre-start verification first — see deploy/IBKR_CREDENTIALS_SETUP.md)
-gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl start calypso-broker hydra hydra_variant_bl hydra_variant_b hydra_variant_c hydra_variant_d hydra_variant_e hydra_variant_f hydra_variant_g hydra_variant_h"
+gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl start calypso-broker hydra hydra_variant_bl hydra_variant_b hydra_variant_c hydra_variant_d hydra_variant_e hydra_variant_f hydra_variant_g hydra_variant_gf hydra_variant_h"
 
 # Restart HYDRA (config / strategy change pickup — does NOT re-auth the IBKR session)
 gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl restart hydra"
@@ -1633,7 +1685,7 @@ gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl resta
 
 ```bash
 # All active HYDRA-related services (calypso-broker = the shared IBKR session owner)
-gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl status calypso-broker hydra hydra_variant_bl hydra_variant_b hydra_variant_c hydra_variant_d hydra_variant_e hydra_variant_f hydra_variant_g hydra_variant_h dashboard"
+gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl status calypso-broker hydra hydra_variant_bl hydra_variant_b hydra_variant_c hydra_variant_d hydra_variant_e hydra_variant_f hydra_variant_g hydra_variant_gf hydra_variant_h dashboard"
 
 # Broker session health + re-auth loop logs (where session/auth problems show up in broker mode)
 gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo journalctl -u calypso-broker -n 50 --no-pager"
@@ -1665,7 +1717,7 @@ gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo journalctl -u h
 # F and G running while claiming to stop everything. They are dry-run-locked so nothing
 # was at risk, but a command labelled "emergency stop" must not need that caveat to be
 # true. Add hydra_variant_bm once real money runs.
-gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra hydra_variant_bl hydra_variant_b hydra_variant_c hydra_variant_d hydra_variant_e hydra_variant_f hydra_variant_g hydra_variant_h calypso-broker"
+gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra hydra_variant_bl hydra_variant_b hydra_variant_c hydra_variant_d hydra_variant_e hydra_variant_f hydra_variant_g hydra_variant_gf hydra_variant_h calypso-broker"
 ```
 
 Stopping `calypso-broker` drops the one shared IBKR session; the `hydra*` units will fail their `ensure_connected()` health probe and `break` (then systemd retries them, but they stay down without a healthy broker). Bring the broker back FIRST when restarting.
@@ -2267,9 +2319,9 @@ For the full 86-fix history including all Saxo-era bugs and resolutions, see `bo
 ## Important Notes
 
 1. **Git on VM:** must run as `calypso`: `sudo -u calypso bash -c 'cd /opt/calypso && git pull'`
-2. **Service names use underscores:** `hydra`, **`hydra_variant_bl`** (the LIVE seat since 2026-10-09), `hydra_variant_b`, `hydra_variant_c`, `hydra_variant_d`, `hydra_variant_e`, `hydra_variant_f`, `hydra_variant_g`, **`hydra_variant_h`**, `dashboard` (plus `hydra_variant_bm` + `calypso-broker-live`, built but not installed). ⚠️ **`hydra_variant_h` was missing from every list in this file until 2026-09-28** — including the emergency stop, which therefore did not stop it. It is dry-run-locked so nothing was at risk, but that is the same defect this file already recorded for D/E/F/G on 2026-09-19, repeated. It was also found `systemctl is-enabled` = **disabled** (running, but would not survive a reboot) and on older bytecode than the rest of the fleet; both fixed 2026-09-28. **When adding a variant, grep this file for `hydra_variant_g` and add the new unit to every hit.**
-3. **Log locations:** `/opt/calypso/logs/hydra/bot.log`; variants under `/opt/calypso/logs/hydra_variant_{bl,b,c,d,e,f,g,h}/` (⚠️ `bl` and `bm` shipped pointing at `logs/hydra_variant_b/` — the config's `logging.log_dir` BEATS `HYDRA_VARIANT_ID`; fixed 2026-10-09, pinned by `tests/test_variant_log_isolation_2026_10_09.py`); the real-money broker would write to `logs/broker-live/broker.log`
-4. **State files:** `data/hydra_state.json`, `data/variant_{bl,b,c,d,e,f,g,h}/hydra_state.json`. Calendar variants D/E also keep a sidecar `data/variant_{d,e}/dc_open_trades.json` (open calendars) + an isolated `data/variant_{d,e}/dc_calendar.db` (calendar tables, separate from the shared `backtesting.db`).
+2. **Service names use underscores:** `hydra`, **`hydra_variant_bl`** (the LIVE seat since 2026-10-09), `hydra_variant_b`, `hydra_variant_c`, `hydra_variant_d`, `hydra_variant_e`, `hydra_variant_f`, `hydra_variant_g`, **`hydra_variant_gf`**, **`hydra_variant_h`**, `dashboard` (plus `hydra_variant_bm` + `calypso-broker-live`, built but not installed). ⚠️ **`hydra_variant_h` was missing from every list in this file until 2026-09-28** — including the emergency stop, which therefore did not stop it. It is dry-run-locked so nothing was at risk, but that is the same defect this file already recorded for D/E/F/G on 2026-09-19, repeated. It was also found `systemctl is-enabled` = **disabled** (running, but would not survive a reboot) and on older bytecode than the rest of the fleet; both fixed 2026-09-28. **When adding a variant, grep this file for `hydra_variant_g` and add the new unit to every hit.**
+3. **Log locations:** `/opt/calypso/logs/hydra/bot.log`; variants under `/opt/calypso/logs/hydra_variant_{bl,b,c,d,e,f,g,gf,h}/` (⚠️ `bl` and `bm` shipped pointing at `logs/hydra_variant_b/` — the config's `logging.log_dir` BEATS `HYDRA_VARIANT_ID`; fixed 2026-10-09, pinned by `tests/test_variant_log_isolation_2026_10_09.py`); the real-money broker would write to `logs/broker-live/broker.log`
+4. **State files:** `data/hydra_state.json`, `data/variant_{bl,b,c,d,e,f,g,gf,h}/hydra_state.json`. Calendar variants D/E also keep a sidecar `data/variant_{d,e}/dc_open_trades.json` (open calendars) + an isolated `data/variant_{d,e}/dc_calendar.db` (calendar tables, separate from the shared `backtesting.db`).
 5. **Position Registry:** `data/position_registry.json` — vestigial on IBKR (always empty), kept loaded for back-compat
 6. **Token Keeper:** dead on this branch. The `services/token_keeper/` code and the `deploy/token_keeper.service.disabled-on-this-branch` unit (suffixed so no `deploy/*.service` install loop can pick it up) exist only for back-compat with `main` and must never be started. IBKR OAuth 1.0a is unattended.
 7. **All four sibling bots:** **deleted on this branch** (P5a/P5b). `git ls-tree HEAD bots/` shows only `__init__.py` + `hydra/`. The kill-switched versions live on `main`.

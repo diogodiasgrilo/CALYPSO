@@ -86,12 +86,69 @@ FOMC_DATES_2026 = [
     # * = Summary of Economic Projections released
 ]
 
+FOMC_DATES_2027 = [
+    # Source: https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
+    # (revised tentative 2027 schedule; the originally-announced Dec 7-8 meeting
+    # was DROPPED in the revision — do not re-add it from an older source).
+    # Verified against the Fed's calendar page 2026-12-07.
+    date(2027, 1, 26), date(2027, 1, 27),   # Jan 26-27
+    date(2027, 3, 16), date(2027, 3, 17),   # Mar 16-17
+    date(2027, 4, 27), date(2027, 4, 28),   # Apr 27-28
+    date(2027, 6, 8), date(2027, 6, 9),     # Jun 8-9
+    date(2027, 7, 27), date(2027, 7, 28),   # Jul 27-28
+    date(2027, 9, 14), date(2027, 9, 15),   # Sep 14-15
+    date(2027, 10, 26), date(2027, 10, 27), # Oct 26-27 — STRATEGY MEETING, NO
+                                            # POLICY DECISION (see
+                                            # NO_POLICY_DECISION_DATES below)
+    date(2027, 11, 16), date(2027, 11, 17), # Nov 16-17
+    # Each 2027 date is TENTATIVE until confirmed at the preceding meeting.
+]
+
+# Day-2 dates that are NOT policy-announcement days.
+#
+# The Fed's revised 2027 schedule dedicates October 26-27 to "broad monetary
+# policy strategy issues" and states that the Committee announces its policy
+# decision on the second day of every meeting EXCEPT that one. No decision and
+# no press conference means not the high-volatility event the trading skips
+# exist for — and treating it as one would ALSO wrongly black out Oct 28 via
+# the T+1 rule, costing two sessions a year for an event that does not happen.
+#
+# Kept as an explicit exclusion rather than by omitting the meeting from
+# FOMC_DATES_2027, so ``is_fomc_meeting_day`` (informational) and
+# ``get_next_fomc_date`` still see a real meeting that is really happening.
+NO_POLICY_DECISION_DATES = {
+    date(2027, 10, 27),
+}
+
 # Combined FOMC dates
 FOMC_DATES = {
     2024: FOMC_DATES_2024,
     2025: FOMC_DATES_2025,
     2026: FOMC_DATES_2026,
+    2027: FOMC_DATES_2027,
 }
+
+# The last year with real data. Anything past this is a SILENT no-op unless the
+# table is extended — which is the defect fixed on 2026-12-07: ``FOMC_DATES.get(
+# year, [])`` returned an empty list for an unknown year, so from 2027-01-01
+# every ``is_fomc_announcement_day()`` call would have answered False and the
+# fleet's FOMC skips (A/B/C's ``fomc_announcement_skip``, the T+1 blackout, and
+# variant G's live-seat skip that resolves blocker G-1) would ALL have gone
+# inert without a single log line. Found 25 days before it would have bitten.
+FOMC_COVERAGE_LAST_YEAR = max(FOMC_DATES)
+
+# Warn-once memo so an unknown year is loud but not per-tick spam.
+_warned_missing_years = set()
+
+
+def has_fomc_data(year: int) -> bool:
+    """Whether the FOMC calendar actually covers ``year``.
+
+    Call this before trusting a False from :func:`is_fomc_announcement_day` —
+    "not an FOMC day" and "we have no idea" are different answers, and only this
+    function can tell them apart.
+    """
+    return bool(FOMC_DATES.get(year))
 
 
 def get_fomc_dates(year: int) -> List[date]:
@@ -121,9 +178,26 @@ def get_fomc_announcement_dates(year: int) -> List[date]:
         List of FOMC announcement dates (day 2 of each meeting)
     """
     all_dates = FOMC_DATES.get(year, [])
+    if not all_dates and year not in _warned_missing_years:
+        # Loud ONCE per year asked. Silence here is what made this a latent
+        # fleet-wide failure rather than an obvious one.
+        _warned_missing_years.add(year)
+        logger.error(
+            "FOMC CALENDAR HAS NO DATA FOR %s — every is_fomc_announcement_day() "
+            "call for that year will answer False, so EVERY FOMC skip in the fleet "
+            "(fomc_announcement_skip, the T+1 blackout, variant G's live-seat "
+            "skip) is INERT. Add FOMC_DATES_%s to shared/event_calendar.py from "
+            "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm. "
+            "Coverage currently ends %s.",
+            year, year, FOMC_COVERAGE_LAST_YEAR,
+        )
     # FOMC dates are stored as pairs [day1, day2, day1, day2, ...]
-    # Return only day 2 (index 1, 3, 5, 7, ...)
-    return [d for i, d in enumerate(all_dates) if i % 2 == 1]
+    # Return only day 2 (index 1, 3, 5, 7, ...), MINUS any day 2 the Fed has
+    # said carries no policy decision (NO_POLICY_DECISION_DATES).
+    return [
+        d for i, d in enumerate(all_dates)
+        if i % 2 == 1 and d not in NO_POLICY_DECISION_DATES
+    ]
 
 
 def is_fomc_meeting_day(check_date: date = None) -> bool:

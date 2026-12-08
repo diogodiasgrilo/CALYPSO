@@ -207,6 +207,15 @@ class Settings(BaseSettings):
     variant_g_config_file: Path = Path("/opt/calypso/bots/hydra/config/config_variant_g.json")
     variant_g_label: str = "G (0DTE Strangle · undefined-risk · dry-run-locked)"
 
+    # Variant GF — the FOMC-event shadow of G (added 2026-12-07). Identical
+    # strategy to G apart from fomc_announcement_skip=false; permanently dry-run.
+    variant_gf_state_file: Path = Path("/opt/calypso/data/variant_gf/hydra_state.json")
+    variant_gf_metrics_file: Path = Path("/opt/calypso/data/variant_gf/hydra_metrics.json")
+    variant_gf_backtesting_db: Path = Path("/opt/calypso/data/variant_gf/backtesting.db")
+    variant_gf_log_file: Path = Path("/opt/calypso/logs/hydra_variant_gf/bot.log")
+    variant_gf_config_file: Path = Path("/opt/calypso/bots/hydra/config/config_variant_gf.json")
+    variant_gf_label: str = "GF (0DTE Strangle · FOMC shadow of G · dry-run)"
+
     # ── Variant H — 0DTE SPX LONG strangle, net DEBIT (dry-run-locked scaffold) ─
     # The structural mirror of G: same two legs, opposite sign. G sells the
     # strangle, H buys it — so H is the fleet's only long-gamma, short-theta,
@@ -286,6 +295,7 @@ class Settings(BaseSettings):
     variant_e_baseline_date: str = "2026-09-24"
     variant_f_baseline_date: str = ""  # empty = full history; F has no trading history yet
     variant_g_baseline_date: str = ""  # empty = full history; G has no trading history yet
+    variant_gf_baseline_date: str = ""  # empty = full history; GF starts fresh 2026-12-07
 
     # Agent intel directories
     agent_intel_dir: Path = Path("/opt/calypso/intel")

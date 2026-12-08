@@ -101,6 +101,13 @@ class StrangleStrategy(HydraStrategy):
             cfg = args[1] if len(args) > 1 else kwargs.get("config")
             self._assert_live_arming_allowed(cfg)
         super().__init__(*args, **kwargs)
+        # A detector that has never fired is indistinguishable from a broken one,
+        # so say it is armed — in dry-run too — rather than relying on silence.
+        logger.info(
+            "GH3 detector armed: alert-only, threshold $%.0f unrealized LOSS per "
+            "contract per naked side (it never closes anything).",
+            self.GH3_LOSS_PER_CONTRACT,
+        )
         # Defense-in-depth: dry_run could in principle be derived differently
         # downstream. If it resolved to live, re-run the identical gate against
         # the config the instance actually ended up with.
@@ -404,6 +411,133 @@ class StrangleStrategy(HydraStrategy):
             f"(credit ${call_credit:.2f} + buf ${call_buf:.2f}), put "
             f"${entry.put_side_stop:.2f} (credit ${put_credit:.2f} + buf ${put_buf:.2f})"
         )
+
+    # ------------------------------------------------------------------
+    # GH3: the stop-FAILURE backstop — ALERT ONLY, never acts
+    # ------------------------------------------------------------------
+    # docs/migration/G_HALT_CRITERIA.md GH3. Operator decision 2026-12-07:
+    # alert-only, no automatic flatten. Rationale: automating a risk control at
+    # the same moment the seat swaps is two changes at once, and B's §2-bis
+    # measured that automating a halt there would have COST money. But a purely
+    # manual tripwire is close to useless when RTH ends at 21:00 the operator's
+    # local time, so the detector exists and speaks.
+    #
+    # ⚠️ THE QUANTITY IS A LOSS, NOT A COST-TO-CLOSE. On a credit structure the
+    # two differ by the whole credit. Measured on G's 131 entries: the LOSS form
+    # fires 0 times (peak ever $302.50) while the cost-to-close form would fire
+    # on 6 put sides, every one a healthy high-credit day. See G_HALT_CRITERIA
+    # §3.3 — and note that ``entry_mae_mfe.mae_value`` IS the cost-to-close
+    # form, so it must never be read as a loss.
+    GH3_LOSS_PER_CONTRACT = 1000.0
+
+    def _check_stop_losses(self):
+        """Inherited per-side stop logic, then the GH3 observation.
+
+        Order is deliberate: ``super()`` refreshes prices via
+        ``_batch_update_entry_prices()`` and may fire a stop, so GH3 reads the
+        SAME tick's values and automatically skips a side that just stopped.
+        """
+        result = super()._check_stop_losses()
+        try:
+            self._check_gh3_naked_exposure()
+        except Exception:
+            # A monitoring detector must NEVER break the stop path. Logged, not
+            # swallowed: a silent detector is indistinguishable from a safe market.
+            logger.exception(
+                "GH3 detector raised — stop monitoring itself is unaffected"
+            )
+        return result
+
+    def _check_gh3_naked_exposure(self) -> None:
+        """Warn when an OPEN naked side's unrealized loss crosses GH3.
+
+        Never closes anything. Fires at most once per (date, entry, side).
+        """
+        state = getattr(self, "daily_state", None)
+        entries = getattr(state, "active_entries", None)
+        if not entries:
+            return
+        today = str(getattr(state, "date", "") or "")
+        if getattr(self, "_gh3_fired_date", None) != today:
+            self._gh3_fired = set()
+            self._gh3_fired_date = today
+        seen = self._gh3_fired
+
+        for entry in entries:
+            n = max(int(getattr(entry, "contracts", 1) or 1), 1)
+            threshold = self.GH3_LOSS_PER_CONTRACT * n
+            for side in ("call", "put"):
+                if getattr(entry, side + "_side_stopped", False):
+                    continue
+                if not getattr(entry, "short_" + side + "_strike", 0):
+                    continue
+                value = getattr(entry, side + "_spread_value", 0.0) or 0.0
+                if value <= 0:
+                    # No usable quote this tick; the stop path's own DATA-003
+                    # guard already reports the blindness.
+                    # ⚠️ DEFENSIVE, NOT DECISIVE — verified by mutation
+                    # 2026-12-07: removing this line changes no outcome, because
+                    # with value <= 0 the loss is -credit, and a short premium's
+                    # credit is never negative, so the threshold is unreachable.
+                    # Kept so that a future refactor comparing ``value`` alone
+                    # against the threshold cannot slip through; do NOT cite it
+                    # as the thing that stops a missing quote from alerting.
+                    continue
+                credit = getattr(entry, side + "_spread_credit", 0.0) or 0.0
+                loss = value - credit
+                if loss < threshold:
+                    continue
+                key = (today, getattr(entry, "entry_number", 0), side)
+                if key in seen:
+                    continue
+                seen.add(key)
+                self._emit_gh3(entry, side, loss, threshold, value, credit, n)
+
+    def _emit_gh3(self, entry, side, loss, threshold, value, credit, contracts) -> None:
+        """One GH3 notification. CRITICAL when live; log-only in dry-run."""
+        stop_at = getattr(entry, side + "_side_stop", 0.0) or 0.0
+        detail = (
+            "GH3 {s} side of E#{e}: unrealized loss ${loss:,.2f} >= "
+            "${thr:,.2f} ({n}c x ${per:,.0f}) — cost-to-close ${v:,.2f} less "
+            "credit ${c:,.2f}. The per-side stop triggers at ${stop:,.2f}, so "
+            "reaching this means the STOP DID NOT EXECUTE."
+        ).format(
+            s=side.upper(),
+            e=getattr(entry, "entry_number", "?"),
+            loss=loss,
+            thr=threshold,
+            n=contracts,
+            per=self.GH3_LOSS_PER_CONTRACT,
+            v=value,
+            c=credit,
+            stop=stop_at,
+        )
+        if not getattr(self, "dry_run", True):
+            logger.warning("%s FLATTEN THIS SIDE THROUGH THE BROKER.", detail)
+            try:
+                from shared.alert_service import AlertPriority, AlertType
+
+                self.alert_service.send_alert(
+                    alert_type=AlertType.CRITICAL_INTERVENTION,
+                    title="GH3 NAKED {s} SIDE ${loss:,.0f} UNDER — FLATTEN NOW".format(
+                        s=side.upper(), loss=loss
+                    ),
+                    message=(
+                        detail
+                        + "\n\nUndefined risk: there is no protective wing on this side."
+                        + "\nACTION (GH3, docs/migration/G_HALT_CRITERIA.md): flatten "
+                        + "this side through the broker NOW. Do not wait for the stop "
+                        + "— the stop is what failed."
+                        + "\nThis alert does NOT act. Nothing has been closed."
+                    ),
+                    priority=AlertPriority.CRITICAL,
+                    contracts=contracts,
+                )
+            except Exception:
+                logger.exception("GH3 alert failed to send — the WARNING above stands")
+        else:
+            # Dry-run: observable, but no alert noise about a simulated position.
+            logger.warning("GH3-DRYRUN (no alert, simulated position) %s", detail)
 
     def _execute_entry(self, entry: HydraIronCondorEntry) -> bool:
         """Real-order entry: SELL the two naked shorts. No protective longs and

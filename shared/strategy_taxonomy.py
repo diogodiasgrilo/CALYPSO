@@ -203,12 +203,16 @@ GROUPS: Dict[str, GroupMeta] = {
         # NOT pooled with it because the risk profile (undefined, naked shorts vs
         # ic_0dte's defined-risk wings) makes them structurally incomparable, not
         # because the pnl_shape differs.
-        # comparable=False (not True like the other 2 groups): with exactly one
-        # member (Strangle) today there is nothing to compare it against yet, and
-        # no group-comparison renderer has been built for this group (deliberate —
-        # building a head-to-head UI with nothing to compare is premature). Flip
-        # this to True and build a renderer together, if/when a second
-        # undefined-risk strategy is ever added — see docs/NEW_STRATEGY_PLAYBOOK.md.
+        # comparable=False (not True like the other 2 groups), and it STAYS false
+        # even though the group gained a second member on 2026-12-07.
+        # ⚠️ `gf` is NOT a second undefined-risk strategy — it is `g`'s code with
+        # one config flag flipped (fomc_announcement_skip=false), so on all but
+        # the ~7-8 FOMC announcement days a year the two members ARE the same
+        # strategy and a head-to-head would compare it with itself. Member COUNT
+        # is therefore the wrong trigger for building a renderer; a genuinely
+        # DIFFERENT undefined-risk strategy is. No group-comparison renderer has
+        # been built (deliberate). Flip this to True and build a renderer
+        # together if that ever happens — see docs/NEW_STRATEGY_PLAYBOOK.md.
         comparable=False,
     ),
     "long_gamma_0dte": GroupMeta(
@@ -457,6 +461,36 @@ STRATEGIES: Dict[str, StrategyMeta] = {
         sides="two_sided",  # two naked shorts — two-sided, just wingless  # matches StrangleStrategy.BOT_NAME (not "HYDRA")
         subtitle="0DTE SPX naked strangle · undefined risk",
         ui_name="Strangle",
+    ),
+    "gf": StrategyMeta(
+        id="gf",
+        display_name="Strangle (FOMC shadow)",
+        short_name="STRANGLE-GF",
+        strategy_class="strangle",
+        group_id="undefined_risk_0dte",
+        # Same structure_family/pnl_shape as G for the same reasons documented on
+        # G's row — this is literally G's code with one config flag flipped.
+        structure_family="strangle",
+        pnl_shape="credit",
+        dte_class="0DTE",
+        # PERMANENTLY dry-run. This variant exists to OBSERVE, and
+        # StrangleStrategy's two-key gate refuses to arm without an
+        # acknowledgement its config must never carry.
+        status="dry_run_shadow",
+        bot_name_base="STRANGLE",
+        capital_basis="broker_margin",
+        sides="two_sided",
+        # ⚠️ NOT an independent strategy. It differs from G in exactly one
+        # setting — fomc_announcement_skip=false — so on all but the ~7-8 FOMC
+        # announcement days a year it is a REDUNDANT COPY of G, and comparing
+        # their records head-to-head would be comparing a strategy with itself.
+        # It exists because blocker G-1 was resolved by SPLITTING it on
+        # 2026-12-07: the live seat stops trading Fed-announcement days, and this
+        # shadow keeps recording them at zero risk (the bl/B-A control pattern).
+        # Its first UNIQUE observation is the first announcement day after the
+        # live seat starts skipping them.
+        subtitle="0DTE SPX naked strangle · FOMC-day shadow of G · dry-run",
+        ui_name="Strangle FOMC",
     ),
     "h": StrategyMeta(
         id="h",

@@ -93,14 +93,37 @@ class TestTheStrangleUsesBrokerMargin:
 
 
 class TestItMatchesTheTaxonomy:
-    def test_the_only_broker_margin_strategy_overrides_entry_margin(self):
+    def test_every_broker_margin_strategy_overrides_entry_margin(self):
         """A declared basis with no implementation silently reverts to
-        defined-risk — the exact failure this phase fixes."""
+        defined-risk — the exact failure this phase fixes.
+
+        ⚠️ Rewritten 2026-12-07. This used to assert ``vid == "g"`` — "there is
+        only one broker-margin strategy" — which is NOT the property and broke
+        the moment variant ``gf`` was added. The property is that EVERY
+        strategy declaring ``broker_margin`` actually implements
+        ``_entry_margin``, and it is now checked against each one's real class
+        via the registry, so a future broker-margin strategy that forgets the
+        override fails here instead of passing because it is not named "g".
+        """
+        from bots.hydra.registry import resolve_strategy_class
+
+        checked = []
         for vid in tax.available_ids():
             if tax.meta(vid).capital_basis != "broker_margin":
                 continue
-            assert vid == "g"
-            assert "_entry_margin" in StrangleStrategy.__dict__
+            cls = resolve_strategy_class(tax.meta(vid).strategy_class)
+            assert any("_entry_margin" in k.__dict__ for k in cls.__mro__), (
+                f"variant {vid!r} declares capital_basis='broker_margin' but "
+                f"{cls.__name__} does not override _entry_margin — its capital "
+                f"would silently revert to the defined-risk width calculation"
+            )
+            checked.append(vid)
+        assert checked, "no broker_margin strategy found — this test went vacuous"
+
+    def test_the_strangle_class_is_the_one_providing_that_override(self):
+        """Keeps the original test's concrete anchor: the override lives on
+        StrangleStrategy itself, not inherited from the IC base by accident."""
+        assert "_entry_margin" in StrangleStrategy.__dict__
 
     def test_calendars_override_capital_wholesale_instead(self):
         """D/E are net_debit and override _calculate_capital_deployed itself,

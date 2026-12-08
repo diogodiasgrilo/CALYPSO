@@ -54,7 +54,12 @@ def test_known_membership_today():
     # the money real is account_kind, not group membership.
     assert tax.members("ic_0dte") == ["a", "b", "bl", "bm", "c", "f"]
     assert tax.members("calendar_multiday") == ["d", "e"]  # E (SPY double calendar) joined D
-    assert tax.members("undefined_risk_0dte") == ["g"]  # Strangle, solo group (see its GroupMeta)
+    # 2026-12-07: `gf` (the FOMC-event shadow of G) joined. It is NOT a second
+    # independent strategy — it is G's code with fomc_announcement_skip=false, so
+    # the group stays comparable=False: on all but the ~7-8 FOMC announcement days
+    # a year the two members are the same strategy, and a head-to-head would
+    # compare it with itself. See the GroupMeta note and variant GF's config.
+    assert tax.members("undefined_risk_0dte") == ["g", "gf"]
 
 
 # ---------------------------------------------------------------------------

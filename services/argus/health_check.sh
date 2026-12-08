@@ -47,17 +47,36 @@ HEALTH_LOG="${CALYPSO_DIR}/intel/argus/health_log.jsonl"
 INCIDENT_DIR="${CALYPSO_DIR}/intel/argus/incidents"
 NOTIFY_SCRIPT="${CALYPSO_DIR}/services/argus/notify.py"
 STATE_FILE="${CALYPSO_DIR}/data/hydra_state.json"
-# I-H1: per-variant state files. Whichever of B/C holds the live paper seat
-# (B since the 2026-07-24 swap; was C before) previously had ZERO ARGUS
-# coverage — a crash/freeze/stale-state there reported PASS. CHECK 9 below
-# watches B and C regardless of which is currently live.
+# I-H1: per-variant state files. Whichever variant holds the live paper seat
+# previously had ZERO ARGUS coverage — a crash/freeze/stale-state there
+# reported PASS. CHECK 9 below watches every listed variant regardless of
+# which one is currently live.
 # 2026-08-31: extended to D-G too — the 6-hour STATE-004 halt incident hit
 # A/C/D/E/F, and D/E/F/G had ZERO coverage before this (only A inline + B/C
 # via CHECK 9). D and G are "dry-run-locked" (no real orders) but still make
 # the real broker overnight-position check, so they're just as exposed to
 # this exact bug — covering them is correct, not scope creep. All follow the
 # identical data/variant_<id>/hydra_state.json convention.
-VARIANT_IDS=("b" "c" "d" "e" "f" "g")
+#
+# 🔴 2026-12-07: THIS LIST WAS MISSING THE LIVE PAPER SEAT FOR ~2 MONTHS.
+# It read ("b" "c" "d" "e" "f" "g") — no "bl" (the live seat since 2026-10-09)
+# and no "h" (created 2026-09-23). So the HEALTH MONITOR was watching a
+# dry-run shadow and not the bot placing real paper orders, which is the one
+# variant whose freeze actually costs money. The old comment claimed "all six
+# are watched regardless so a future live-seat swap needs no code change
+# here" — that promise failed on the very next swap, because `bl` was a NEW
+# id rather than one of the six.
+#
+# This is the FIFTH recorded instance of one defect — a fleet list written
+# against the variants that existed when the line was authored (2026-09-19
+# the emergency stop; `ab63407` the GCS DB backup; 2026-11-16 the GATING
+# nightly audit; 2026-11-22 eight runbook stop commands; now this). So the
+# list is no longer trusted to be maintained by hand:
+# tests/test_variant_gf_shadow_2026_12_07.py derives the requirement from
+# shared/strategy_taxonomy.py, and a NEW variant fails that test until it is
+# added here. Variant A is deliberately absent — it is covered by the inline
+# CHECKs 1/2/6/7, not by check_variant_health().
+VARIANT_IDS=("bl" "b" "c" "d" "e" "f" "g" "gf" "h")
 declare -A VARIANT_STATE_FILE
 for _vid in "${VARIANT_IDS[@]}"; do
     VARIANT_STATE_FILE["${_vid}"]="${CALYPSO_DIR}/data/variant_${_vid}/hydra_state.json"
@@ -583,9 +602,10 @@ fi
 
 # =========================================================================
 # CHECK 9: Variant coverage (I-H1, extended 2026-08-31 to all of B-G) —
-# whichever of B/C holds the LIVE real-paper-order seat MUST be watched;
-# all six are watched regardless so a future live-seat swap needs no code
-# change here. Uses check_variant_health() (process + heartbeat + state
+# whichever variant holds the LIVE real-paper-order seat MUST be watched; all
+# listed variants are watched regardless, so a live-seat swap between EXISTING
+# ids needs no change here. ⚠️ It does NOT cover a swap to a NEW id — that is
+# exactly how `bl` went unwatched for two months (see the VARIANT_IDS note). Uses check_variant_health() (process + heartbeat + state
 # integrity + critical_intervention halt + log staleness). Only runs if the
 # unit is installed on this host (a single-bot host without the variant
 # units shouldn't false-FAIL).
