@@ -9,6 +9,82 @@ Account: paper only on this branch. Saxo Bank has been removed end-to-end
 — see Version History 2.0.0-rc.1 and `docs/migration/HYDRA_STANDALONE_REWRITE_PLAN.md`.
 
 
+### 2026-12-08 — variant G promoted to the live paper seat (effective 2026-12-11),
+### and the promotion found a SIXTH instance of the fleet-list defect plus a
+### settlement-timing hazard in the flip script itself.
+###
+### No trading behaviour changed in this commit. G is still dry-run until
+### `flip_g_live.sh` runs; this is the mechanism the flip needs in place.
+###
+### WHY G. Re-measured the whole fleet epoch-honoured on 2026-12-08: G is the
+### ONLY variant with a positive lifetime P&L (+$3,922.55 / 73 days / t = 1.04)
+### and the only one whose record survives leave-one-month-out (t stays +0.57 to
+### +1.26 dropping ANY month — B's old positive record flipped sign dropping
+### October). It is also the only variant that could be RESOLVED inside a year:
+### ~250 traded days to |t| = 2, against ~950 for `bl` and ~10,700 for `b`.
+### t = 1.04 is NOT proof of an edge; G holds the seat because it is the one
+### strategy that can be FOUND OUT, not because it is proven.
+###
+### 1. `shared/strategy_taxonomy.py`: g -> "live", bl -> "dry_run_shadow".
+###    Deployable AHEAD of the flip, and that is verified rather than asserted:
+###    `live_seat_id()` resolves from the CONFIGS (`_dry_run_false_ids`) and only
+###    TIE-BREAKS on this field, so the seat does not move until `dry_run` flips.
+###    A test now pins that ordering, because the safety case rests on it.
+###
+### 2. 🔴 The fleet-wide EMERGENCY STOP in RUNBOOKS.md named
+###    `hydra_variant_bl hydra_variant_bm` — it would have stopped a shadow and
+###    left a NAKED, UNDEFINED-RISK seat trading. SIXTH recurrence of "a fleet
+###    list written against the variants that existed when the line was authored"
+###    (after `systemctl stop hydra` 09-19, the GCS backup `ab63407`, the gating
+###    audit 11-16, eight runbook stop commands 11-22, and ARGUS 12-07) — and the
+###    FIRST one caught by a test instead of a human: swapping the taxonomy made
+###    `test_runbook_names_the_live_seat_2026_11_22.py` fail on all nine stop
+###    commands in the file. That test derives the seat from the taxonomy, so the
+###    next swap breaks the build until the docs follow.
+###
+### 3. 🔴 Guard 8 added to `flip_g_live.sh` — SETTLEMENT, not just flatness.
+###    Guard 7 proved the account was FLAT, which on a 0DTE fleet is true from
+###    ~16:00 ET when positions expire. Settlement books 21:45-22:37 ET, and the
+###    script RESTARTS both `bl` and G — the exact stale-SPX restart that once
+###    booked a phantom -$6,036.92. So a 16:30 run passed all seven guards green
+###    and walked into it; the only control was a sentence in the script header
+###    saying "run after settlement". Guard 8 requires a `daily_summaries` row
+###    for today ET per restarted variant (written at settlement, and written
+###    even on a zero-entry day, so "no row" means "not settled", never "quiet
+###    day"). `SETTLE_IDS` is pinned by parsing the script's own
+###    `systemctl restart hydra_variant_*` lines, so adding a restart without
+###    extending the list fails the suite.
+###
+### 4. A SEQUENCING defect in RB-11 that would have aborted the flip: it said
+###    "after the close + settlement" and THEN ran the paper smoke, but
+###    `broker_paper_smoke.py --place` is RTH-only — outside regular hours it
+###    exits 75 and writes NO PASS sentinel, which Guard 2 requires. Smoke during
+###    RTH, flip after settlement, same ET day (the sentinel is ET-dated).
+###
+### 5. Tests that pinned the seat's IDENTITY rather than the invariant were
+###    rewritten to derive it (dashboard `primary_id`, `_primary_id()`,
+###    `is_primary`, the taxonomy live-seat lists). Each had already been edited
+###    once per swap — "c" until 09-18, "bl" until today — which is how a test
+###    stops being read and starts being updated. Where a literal was load-
+###    bearing it was kept and scoped: the live seat's `display_name` IS its
+###    Telegram identity, so it is pinned PER SEAT in `_ALERT_IDENTITY` — a
+###    rename of the current seat still fails, but a swap needs one deliberate
+###    entry instead of three edits. ⚠️ G's alert identity is
+###    "Strangle (0DTE Naked)", not "HYDRA_*": Telegram wording changes at the flip.
+###
+### 6. 🔴 NOT done here, deliberately, and it is MANDATORY straight after the
+###    flip: the tracked `config_variant_bl.json` ships `dry_run: false,
+###    alerts: true`. The flip edits the VM copy, not the repo, and
+###    skip-worktree does NOT stop a fast-forward pull overwriting it — so a
+###    later pull would resurrect `bl` as a SECOND live seat, which is precisely
+###    the 42%-strike-collision failure the swap ordering exists to prevent.
+###    It cannot be done BEFORE the flip either: refreshing G's sample would arm
+###    G on disk at pull time, and any `Restart=always` restart before the flip
+###    would then put naked shorts on the wire while `bl` was still live. Safe
+###    direction is sample-disarmed before, sample-truthful after. RB-11 STEP 3
+###    carries the procedure, including the test that catches it being forgotten.
+
+
 ### 2026-12-08 — the daily-summary skip line named a cause that was
 ### demonstrably absent (three defects in one log line)
 ###

@@ -32,15 +32,19 @@ class Settings(BaseSettings):
     #
     # `primary_label` is the fallback header label; the header actually shows
     # live_label() (the live seat's variant_*_label).
-    primary_label: str = "B · LIVE (Brandon narrow, 12:15-14:45 grid)"
-    bot_config_file: Path = Path("/opt/calypso/bots/hydra/config/config_variant_bl.json")
-    hydra_state_file: Path = Path("/opt/calypso/data/variant_bl/hydra_state.json")
-    hydra_metrics_file: Path = Path("/opt/calypso/data/variant_bl/hydra_metrics.json")
-    backtesting_db: Path = Path("/opt/calypso/data/variant_bl/backtesting.db")
+    # Leads with the seat's DISPLAY NAME, which is the convention the previous
+    # seat satisfied only because its display_name happened to be the single
+    # letter "B". test_the_fallback_label_names_the_live_seat asserts the
+    # prefix, so an id-first label ("G · LIVE …") fails it.
+    primary_label: str = "Strangle (0DTE Naked) · LIVE — undefined risk, 1 contract"
+    bot_config_file: Path = Path("/opt/calypso/bots/hydra/config/config_variant_g.json")
+    hydra_state_file: Path = Path("/opt/calypso/data/variant_g/hydra_state.json")
+    hydra_metrics_file: Path = Path("/opt/calypso/data/variant_g/hydra_metrics.json")
+    backtesting_db: Path = Path("/opt/calypso/data/variant_g/backtesting.db")
     position_registry_file: Path = Path("/opt/calypso/data/position_registry.json")
 
     # Fallback log file — the live seat's, per the note above.
-    hydra_log_file: Path = Path("/opt/calypso/logs/hydra_variant_bl/bot.log")
+    hydra_log_file: Path = Path("/opt/calypso/logs/hydra_variant_g/bot.log")
 
     # ── MARKET-DATA (SPX/VIX price chart) source ─────────────────────────
     # The SPX/VIX price chart is ACCOUNT-AGNOSTIC — every variant watches the SAME
@@ -106,7 +110,7 @@ class Settings(BaseSettings):
     variant_bl_backtesting_db: Path = Path("/opt/calypso/data/variant_bl/backtesting.db")
     variant_bl_log_file: Path = Path("/opt/calypso/logs/hydra_variant_bl/bot.log")
     variant_bl_config_file: Path = Path("/opt/calypso/bots/hydra/config/config_variant_bl.json")
-    variant_bl_label: str = "B · LIVE (Brandon narrow, 12:15-14:45 grid)"
+    variant_bl_label: str = "B (Brandon narrow, 12:15-14:45 grid · dry-run shadow)"
 
     # Variant BM ("B, money") — the SAME Brandon strategy B runs, against the FUNDED
     # account via calypso-broker-live on :8789. account_kind="live_money" in the taxonomy;
@@ -205,7 +209,7 @@ class Settings(BaseSettings):
     variant_g_backtesting_db: Path = Path("/opt/calypso/data/variant_g/backtesting.db")
     variant_g_log_file: Path = Path("/opt/calypso/logs/hydra_variant_g/bot.log")
     variant_g_config_file: Path = Path("/opt/calypso/bots/hydra/config/config_variant_g.json")
-    variant_g_label: str = "G (0DTE Strangle · undefined-risk · dry-run-locked)"
+    variant_g_label: str = "Strangle (0DTE Naked) · LIVE — undefined risk, 1 contract"
 
     # Variant GF — the FOMC-event shadow of G (added 2026-12-07). Identical
     # strategy to G apart from fomc_announcement_skip=false; permanently dry-run.
@@ -294,7 +298,12 @@ class Settings(BaseSettings):
     # the same lifetime number.
     variant_e_baseline_date: str = "2026-09-24"
     variant_f_baseline_date: str = ""  # empty = full history; F has no trading history yet
-    variant_g_baseline_date: str = ""  # empty = full history; G has no trading history yet
+    # G took the live paper seat 2026-12-11. Deliberately still EMPTY (= full
+    # history): G has no metrics_epoch_date, so its 73-day dry-run record from
+    # 2026-08-27 is continuous with its live record and is the baseline the
+    # live fills are measured against. Setting a baseline here would hide the
+    # comparison the promotion exists to make.
+    variant_g_baseline_date: str = ""
     variant_gf_baseline_date: str = ""  # empty = full history; GF starts fresh 2026-12-07
 
     # Agent intel directories

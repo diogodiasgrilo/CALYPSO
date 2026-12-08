@@ -136,9 +136,19 @@ class TestTheTaxonomyIsCoherent:
 
 
 class TestTheLiveVariantsAreUntouched:
-    def test_the_live_seat_is_still_b(self):
+    def test_adding_h_did_not_move_the_live_seat(self):
+        """RENAMED + DERIVED 2026-12-11 (was test_the_live_seat_is_still_b,
+        asserting ``live == ["bl"]``).
+
+        The question this test exists to answer is "did adding H disturb the
+        live seat?", and H is not the seat either way. Pinning the seat's
+        IDENTITY answered a different question and broke on the deliberate
+        promotion of G — so it would have had to be edited at every swap,
+        which is how a test stops being read and starts being updated.
+        """
         live = [v for v, m in tax.STRATEGIES.items() if m.status == "live"]
-        assert live == ["bl"], f"adding H moved the live seat: {live}"
+        assert len(live) == 1, f"adding H left {len(live)} live seats: {live}"
+        assert live[0] != "h", "H became the live seat — it is dry-run-locked"
 
     @pytest.mark.parametrize("vid,group", [
         ("a", "ic_0dte"), ("b", "ic_0dte"), ("bl", "ic_0dte"), ("c", "ic_0dte"),

@@ -170,7 +170,76 @@ else
     log "account flat (0 open positions) — safe to swap."
 fi
 
-# ── Config edit helper ────────────────────────────────────────────────────────
+# ── Guard 8 — every variant this script RESTARTS must have SETTLED today ──────
+# Guard 7 proves the account is FLAT, which it is from ~16:00 ET once 0DTE
+# positions expire. That is NOT the same as settled. Settlement books hours
+# later (~21:45-22:37 ET), and restarting a strategy with settlement pending is
+# a KNOWN, EXPENSIVE bug: a post-close restart left a stale SPX price in state
+# and booked a phantom -$6,036.92 (memory settlement_stale_spx_bug; CLAUDE.md
+# "Stale-SPX settlement bug"). So a 16:30 flip passes Guards 1-7 with every
+# check green and walks straight into it.
+#
+# The observable signal is the variant's own daily_summaries row for today ET:
+# it is written at settlement, and it is written even on a day with no entries
+# (verified: bl 2026-12-03 -> entries_placed=0, net_pnl=0.0), so "no row" means
+# "not settled yet", never "quiet day".
+#
+# SETTLE_IDS must list every unit the script restarts. Kept explicit, because
+# bash cannot read its own call graph — and pinned by
+# tests/test_flip_g_settlement_guard_2026_12_08.py, which parses the
+# `systemctl restart hydra_variant_*` lines below and FAILS if one is missing.
+# This repo has shipped the "fleet list written against what existed then"
+# defect five times; a test is the only thing that has ever stopped it.
+SETTLE_IDS="bl g"
+_today_et=$(TZ=America/New_York date +%F)
+for vid in $SETTLE_IDS; do
+    res=$(runuser -u calypso -- "$VENV" - "$vid" "$_today_et" <<'SETTLEPY' 2>/dev/null || echo "ERR:python"
+import os
+import sqlite3
+import sys
+
+vid, today = sys.argv[1], sys.argv[2]
+db = "/opt/calypso/data/variant_%s/backtesting.db" % vid
+if not os.path.exists(db):
+    print("ERR:no such db %s" % db)
+    raise SystemExit(0)
+try:
+    con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+    # sqlite3.connect is LAZY: a WAL database whose -shm sidecar cannot be
+    # created fails on the first EXECUTE, not at open. Probe, do not assume
+    # (the 2026-11-16 gating-audit finding).
+    con.execute("SELECT 1").fetchone()
+    n = con.execute(
+        "SELECT COUNT(*) FROM daily_summaries WHERE date = ?", (today,)
+    ).fetchone()[0]
+    con.close()
+    print("OK" if n else "PENDING")
+except Exception as e:
+    print("ERR:%s: %s" % (type(e).__name__, e))
+SETTLEPY
+)
+    case "$res" in
+        OK)
+            log "settlement confirmed for $vid (daily_summaries row for $_today_et ET)"
+            ;;
+        PENDING)
+            log "ABORT: $vid has NOT settled today yet — no daily_summaries row for"
+            log "       $_today_et ET. Guard 7 saw a FLAT account, but flat happens at"
+            log "       ~16:00 ET and settlement books ~21:45-22:37 ET. Restarting now"
+            log "       risks the stale-SPX phantom-P&L bug (-\$6,036.92 once)."
+            log "       Wait for settlement, then re-run — nothing has been changed."
+            exit 0
+            ;;
+        *)
+            log "ABORT: could not confirm settlement for $vid ($res)."
+            log "       Refusing to restart a strategy blind — see the stale-SPX bug."
+            exit 0
+            ;;
+    esac
+done
+
+# ── Config edit helper
+ ────────────────────────────────────────────────────────
 set_key() {
     local label="$1" cfg="$2" key="$3" val="$4"
     runuser -u calypso -- "$VENV" - "$cfg" "$key" "$val" <<'PY'

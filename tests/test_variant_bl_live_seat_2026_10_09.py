@@ -53,7 +53,12 @@ class TestExactlyOneLiveSeat:
         """`live_seat_id()` asserts len == 1; two live rows fail it closed and
         the dashboard then names a dry-run variant as 'the bot'."""
         live = [k for k, m in tax.STRATEGIES.items() if getattr(m, "status", "") == "live"]
-        assert live == ["bl"], live
+        # Was `== ["bl"]`. bl was DEMOTED on 2026-12-11 (G took the seat, RB-11),
+        # and this file documents bl's 2026-10-09 promotion, so it is kept as the
+        # historical record rather than renamed. The invariant it actually guards
+        # — live_seat_id() asserts len == 1, and two live rows make the dashboard
+        # call a dry-run variant "the bot" — is unchanged and still pinned.
+        assert len(live) == 1, f"expected exactly one live seat, got {live}"
 
     def test_only_one_config_has_dry_run_false(self):
         seats = [v for v in ("a", "b", "bl", "c", "d", "e", "f", "g", "h")

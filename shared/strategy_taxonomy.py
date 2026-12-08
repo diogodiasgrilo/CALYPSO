@@ -307,7 +307,13 @@ STRATEGIES: Dict[str, StrategyMeta] = {
         structure_family="iron_condor",
         pnl_shape="credit",
         dte_class="0DTE",
-        status="live",
+        # DEMOTED from the live paper seat 2026-12-11 (held it 2026-10-09 ->
+        # 2026-12-11). It keeps its id, data dir, DB and metrics file, and
+        # continues on the SAME 12:15-14:45 grid as a shadow — so its 42-day
+        # live record stays the control that G is measured against, exactly as
+        # `b` became the control for `bl`. Its epoch-honoured record at hand-off:
+        # -$4,454.15 over 42 days, t = -0.64 (indistinguishable from zero).
+        status="dry_run_shadow",
         bot_name_base="HYDRA",
         capital_basis="defined_risk",
         sides="two_sided",
@@ -455,7 +461,21 @@ STRATEGIES: Dict[str, StrategyMeta] = {
         structure_family="strangle",
         pnl_shape="credit",
         dte_class="0DTE",
-        status="dry_run_locked",
+        # ── THE LIVE PAPER SEAT from 2026-12-11 ────────────────────────────
+        # The fleet's ONLY undefined-risk strategy, and the only one whose
+        # lifetime P&L is positive (+$3,922.55 / 73 days / t = 1.04 at hand-off)
+        # AND survives dropping any single month (leave-one-month-out t stays
+        # +0.57..+1.26). t = 1.04 is NOT proof of an edge — G holds the seat
+        # because it is the only variant that could be RESOLVED inside a year
+        # (~250 traded days vs ~10,700 for `b`), not because it is proven.
+        #
+        # ⚠️ Declaring "live" here does NOT arm it. StrangleStrategy requires a
+        # TWO-KEY gate (dry_run=false AND strategy.undefined_risk_live_ack ==
+        # LIVE_ACK_SENTINEL) and caps sizing at MAX_LIVE_CONTRACTS in code.
+        # live_seat_id() also reads the CONFIGS first and only tie-breaks on
+        # this field, so this row can be deployed ahead of the flip safely.
+        # Halt criteria: docs/migration/G_HALT_CRITERIA.md (GH1-GH11).
+        status="live",
         bot_name_base="STRANGLE",
         capital_basis="broker_margin",  # naked shorts: margin, not width
         sides="two_sided",  # two naked shorts — two-sided, just wingless  # matches StrangleStrategy.BOT_NAME (not "HYDRA")
