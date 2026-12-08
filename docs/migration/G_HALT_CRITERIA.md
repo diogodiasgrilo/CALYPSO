@@ -1,9 +1,14 @@
 # Variant G — Halt Criteria for an UNDEFINED-RISK Seat (blocker G-3)
 
-**Status: DRAFT — proposed by Claude 2026-12-07, NOT yet approved.**
-Closes the analysis half of **G-3** in [`../GO_LIVE_MASTER.md`](../GO_LIVE_MASTER.md) §2-ter. Adoption is
-the operator's, by the same approval-commit rule as
-[`LIVE_HALT_CRITERIA.md`](LIVE_HALT_CRITERIA.md) §7.
+**Status: ADOPTED 2026-12-07 by the operator (`diogodiasgrilo`).** Thresholds derived by Claude; the
+adoption decision and the risk acceptance are the operator's. The approval commit required by §8
+follows this one — `flip_g_live.sh` Guard 4 refuses to arm G until it exists.
+Closes **G-3** in [`../GO_LIVE_MASTER.md`](../GO_LIVE_MASTER.md) §2-ter, by the same approval-commit
+rule as [`LIVE_HALT_CRITERIA.md`](LIVE_HALT_CRITERIA.md) §7.
+
+> ℹ️ **Adopted as drafted — no threshold was changed at adoption.** Recorded because the thresholds
+> below are *proposals* the operator accepted verbatim, not numbers they negotiated: if one proves
+> badly calibrated in week 1, the fault is in the derivation (§2–§3), which is where to look first.
 
 > **Scope:** variant **G** (`undefined_risk_0dte`, 0DTE SPX naked short strangle) taking the **live
 > paper seat** at **1 contract**. Every number below is derived from G's own measured record —
@@ -216,5 +221,11 @@ G halt criteria: docs/migration/G_HALT_CRITERIA.md @ <sha>
 Acknowledged: G is UNDEFINED RISK. No threshold here caps a gap; sizing does."
 ```
 
-**This document is a draft until that commit exists.** Claude derived the thresholds; only the
+**This document was a draft until that commit existed.** Claude derived the thresholds; only the
 operator can adopt them.
+
+✅ **Adopted 2026-12-07.** The operator instructed Claude, in session, to make the approval commit on
+their behalf. The commit therefore records `diogodiasgrilo` as **approver of record** and states that
+Claude authored it on instruction. That distinction is deliberate: the git author is Claude, the
+approver is the operator, and an auditor should see both rather than a commit that implies the
+operator typed it themselves.
