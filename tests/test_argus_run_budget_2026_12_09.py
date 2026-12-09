@@ -243,6 +243,25 @@ class TestRunMarker:
 
 # ────────────── 2 + 3. the one network call: memo and bound ─────────────────
 
+def _write_timeout_impl(path: Path) -> None:
+    """A portable `timeout` in bash, under whatever name is asked for.
+
+    Reproduces the only two behaviours the script reads: pass the command's own
+    exit code through, and exit 124 when IT did the killing.
+    """
+    path.write_text(
+        "#!/bin/bash\n"
+        'dur="$1"; shift\n'
+        '"$@" & cmd=$!\n'
+        '( sleep "$dur"; kill -TERM $cmd 2>/dev/null ) & killer=$!\n'
+        "wait $cmd; rc=$?\n"
+        "kill $killer 2>/dev/null; wait $killer 2>/dev/null\n"
+        "if [ $rc -ge 128 ]; then exit 124; fi\n"
+        "exit $rc\n"
+    )
+    path.chmod(0o755)
+
+
 def _install_timeout_shim(bindir: Path) -> None:
     """Provide `timeout` when the platform has none.
 
@@ -255,18 +274,7 @@ def _install_timeout_shim(bindir: Path) -> None:
     """
     if shutil.which("timeout") or shutil.which("gtimeout"):
         return
-    p = bindir / "timeout"
-    p.write_text(
-        "#!/bin/bash\n"
-        "dur=\"$1\"; shift\n"
-        '"$@" & cmd=$!\n'
-        '( sleep "$dur"; kill -TERM $cmd 2>/dev/null ) & killer=$!\n'
-        "wait $cmd; rc=$?\n"
-        "kill $killer 2>/dev/null; wait $killer 2>/dev/null\n"
-        "if [ $rc -ge 128 ]; then exit 124; fi\n"
-        "exit $rc\n"
-    )
-    p.chmod(0o755)
+    _write_timeout_impl(bindir / "timeout")
 
 
 class TestBackupProbe:
@@ -445,24 +453,24 @@ class TestBackupProbe:
         assert "missing" not in r.stdout
 
     def test_gtimeout_is_accepted_as_the_bound(self, tmp_path):
-        """macOS coreutils installs it under that name; the script should use
-        it rather than silently falling back to unbounded."""
+        """macOS coreutils installs it under that name; the script must use it
+        rather than silently falling back to an unbounded probe.
+
+        The first version of this test tried to BORROW the platform's real
+        `timeout` binary and `read_text()` it into a shim -- which works on
+        macOS (where there is none, so the bash shim was used) and fails on
+        Linux (where it read an ELF binary as text). CI caught it. A portable
+        bash implementation under both names is the whole point of the shim.
+        """
         bindir = tmp_path / "gt"
         bindir.mkdir()
         g = bindir / "gsutil"
         g.write_text("#!/bin/bash\nsleep 60\n")
         g.chmod(0o755)
         (bindir / "cat").symlink_to(shutil.which("cat"))
-        shim = tmp_path / "shimsrc"
-        shim.mkdir()
-        _install_timeout_shim(shim)
-        src = shim / "timeout"
-        if not src.exists():   # platform HAS timeout — borrow the real one
-            src = Path(shutil.which("timeout"))
-        gt = bindir / "gtimeout"
-        gt.write_text(src.read_text() if src.is_file() and not src.is_symlink()
-                      else "#!/bin/bash\nexec %s \"$@\"\n" % src)
-        gt.chmod(0o755)
+        # Write the bash implementation as `gtimeout`, and DELIBERATELY provide
+        # no `timeout`, so only the gtimeout branch can bound this probe.
+        _write_timeout_impl(bindir / "gtimeout")
         t0 = time.time()
         r = run_block(
             check8_block(),

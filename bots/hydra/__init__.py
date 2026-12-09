@@ -54,6 +54,18 @@ Account: paper only on this branch. Saxo Bank has been removed end-to-end
 ###    while RAM read 39% against a higher warn threshold and ARGUS said ok.**
 ###    Now `swap_pct` + `swap_in_pps` + `swap_out_pps` are recorded every run.
 ###
+### 5. 🔴 **FOUND BY CI, and it would have made fix 2 useless: on a PASSING run
+###    ARGUS emitted the warning COUNT and never the warning TEXT.**
+###    `WARNINGS[@]` was iterated only inside the FAIL branch, so a passing run
+###    printed `ARGUS: PASS (3 warnings)` and nothing else — in the journal or
+###    anywhere. The new "previous run never completed" line would therefore
+###    have been invisible in production, which is the exact defect class this
+###    whole change is about. It also covered PRE-EXISTING warnings, including
+###    **"GCS backup missing"** — a warning, not a failure, so a night with no
+###    backup reported as PASS with a number beside it. The PASS path now prints
+###    each warning as `ARGUS WARN: …`. Fixing only the test would have shipped
+###    a report nobody could read.
+###
 ### 🔑 **MEASURED AND DELIBERATELY NOT ACTED ON — the swap is not hurting us,
 ### and the obvious fix (resize the VM) is not justified by the evidence.**
 ### RTH heartbeat cadence, 2026-12-08: the live seat `bl` ran **mean 27.3s
@@ -78,7 +90,17 @@ Account: paper only on this branch. Saxo Bank has been removed end-to-end
 ### COUNT where the decision turns on OI SHARE): check the AVERAGING WINDOW the
 ### mechanism actually uses before calling a rate alarming.
 ###
-### THREE PROCESS NOTES, all worth more than the fix:
+### FOUR PROCESS NOTES, all worth more than the fix:
+###
+### - 🔴 **CI caught a defect that NO local run could have.** `health_check.sh`
+###   needs `declare -A` (bash 4+) and macOS ships 3.2, so the five
+###   whole-script tests SKIP locally — they had never executed anywhere until
+###   CI ran them, and two failed immediately: the warning-text gap above, and a
+###   test of mine that borrowed the platform's real `timeout` BINARY and
+###   `read_text()` it into a shim (fine on macOS, which has none; an ELF read
+###   as text on Linux). Both were then verified on the VM under bash 5.2.15
+###   with a standalone driver, rather than spending a second CI cycle guessing.
+###   A green local suite is not evidence CI passes.
 ###
 ### - 🔴 **Editing a file under a running mutation sweep left a MUTANT in the
 ###   working tree.** The sweep restores from a backup taken before the edit, so

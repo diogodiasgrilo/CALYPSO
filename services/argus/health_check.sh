@@ -840,5 +840,22 @@ if [[ "${overall}" == "FAIL" ]]; then
 fi
 
 rm -f "${RUN_MARKER}"
+# Emit the warning TEXT, not just a count (added 2026-12-09).
+#
+# Until now `WARNINGS[@]` was iterated ONLY in the FAIL branch, so on a passing
+# run every warning collapsed to a number: `ARGUS: PASS (3 warnings)` and
+# nothing else, in the journal or anywhere. An operator could not learn what
+# they were. That silently covered pre-existing warnings too, including
+# "GCS backup missing" — a warning, not a failure, so a night with no backup
+# reported as PASS with a count.
+#
+# Found by CI: the new "previous run never completed" warning was asserted on
+# stdout and was not there. Fixing the test alone would have shipped a report
+# nobody could read, which is the defect class this whole change is about.
+if [[ ${#WARNINGS[@]} -gt 0 ]]; then
+    for w in "${WARNINGS[@]}"; do
+        echo "ARGUS WARN: ${w}"
+    done
+fi
 echo "ARGUS: PASS (${#WARNINGS[@]} warnings, ${ARGUS_RUN_ELAPSED_S}s of ${ARGUS_TIMEOUT_BUDGET_S}s budget)"
 exit 0
