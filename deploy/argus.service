@@ -46,5 +46,15 @@ PrivateTmp=true
 ReadWritePaths=/opt/calypso/intel/argus
 ReadOnlyPaths=/opt/calypso/data /opt/calypso/services/argus /opt/calypso/.venv /opt/calypso/shared /opt/calypso/bots/hydra/config
 
-# Timeout for the health check (should finish in seconds)
-TimeoutStartSec=60
+# Run budget. MEASURED 2026-12-09, not guessed: a clean run on an idle VM
+# takes ~24s (14 venv-interpreter forks + one gsutil network call), and under
+# RTH contention it had been exceeding the old 60s on 1-2 ticks a day, rising
+# to 11 on 2026-12-08 -- 20 of 33 kills in the hour after the open. A killed
+# run reports nothing at all, and `systemctl --failed` clears as soon as the
+# next tick passes, so the blindness was invisible.
+#
+# 180s is ~7x the clean baseline and still well inside the 15-minute period,
+# so a run exceeding it is genuinely pathological and SHOULD be killed. The
+# script mirrors this number as ARGUS_TIMEOUT_BUDGET_S and warns at 90s;
+# tests/test_argus_run_budget_2026_12_09.py fails if the two drift apart.
+TimeoutStartSec=180
