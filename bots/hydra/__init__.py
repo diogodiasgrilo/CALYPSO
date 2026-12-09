@@ -9,6 +9,109 @@ Account: paper only on this branch. Saxo Bank has been removed end-to-end
 — see Version History 2.0.0-rc.1 and `docs/migration/HYDRA_STANDALONE_REWRITE_PLAN.md`.
 
 
+### 2026-12-09 — ARGUS, the health monitor, was being KILLED mid-check on up to
+### 11 ticks a day, and nothing anywhere reported it.
+###
+### Found by a routine two-day sweep, five days before variant G takes the live
+### paper seat with undefined-risk naked shorts — i.e. in the window where the
+### freeze detector matters most.
+###
+### 1. 🔴 **33 kills in 10 days, invisible.** `argus.service` is `Type=oneshot`
+###    with `TimeoutStartSec=60`; a run that crosses it is SIGTERMed, and a
+###    killed health check writes no `health_log.jsonl` line, no incident file
+###    and sends no alert — it reports NOTHING. The only trace was
+###    `Failed with result 'timeout'` in the journal, and `systemctl --failed`
+###    goes clean the moment the next tick passes. Rate: 1–2/day through 12-05,
+###    then **11 on 12-08 and 5 by midday 12-09**, and **20 of the 33 landed in
+###    the UTC-14 hour — the market open**, all but one inside RTH. Cause is
+###    growth, not a new call: a clean run measures **24s** (14 venv-interpreter
+###    forks + one network call) and RTH contention pushed it past 60s.
+###    Budget raised to **180s** (~7x the clean baseline, still inside the
+###    15-minute period) and the script now mirrors the number so the two
+###    cannot drift.
+###
+### 2. **The run now reports its own near-misses, and its own kills.** A marker
+###    is written at start and removed only on the two NORMAL exit paths —
+###    deliberately NOT via a `trap`, which would run on SIGTERM and erase the
+###    evidence of the exact event it exists to record — so the NEXT run says
+###    "that cycle is UNKNOWN, not healthy". Separately the run times itself and
+###    warns at 90s, and `run_elapsed_s`/`run_budget_s` go into the health log,
+###    so slowness becomes a series instead of a surprise.
+###
+### 3. **Check 8's `gsutil` probe: ~96 network calls a day for a once-a-day
+###    fact.** Measured 2.1–2.5s each, and UNBOUNDED — a hung probe could eat
+###    the whole budget and get the check killed. Now memoized on SUCCESS only
+###    (a past date's object cannot stop existing; the memo self-invalidates at
+###    the ET roll-over) and bounded by `timeout`. A probe that is KILLED reports
+###    `unchecked` — not `ok`, which would invent an all-clear, and not
+###    `missing`, which would invent an incident. Same rule as the
+###    feed-freshness audit: a zero nobody measured is not a healthy zero.
+###
+### 4. **ARGUS could not see swap at all.** Its memory check reads `free`'s
+###    `Mem:` row only — and the kernel evicts cold pages precisely IN ORDER to
+###    keep RAM available, so a filling swap makes the RAM figure look BETTER.
+###    Measured: **1,128 MB of 2,047 MB swap in use, 94 MB of it the live seat's,
+###    while RAM read 39% against a higher warn threshold and ARGUS said ok.**
+###    Now `swap_pct` + `swap_in_pps` + `swap_out_pps` are recorded every run.
+###
+### 🔑 **MEASURED AND DELIBERATELY NOT ACTED ON — the swap is not hurting us,
+### and the obvious fix (resize the VM) is not justified by the evidence.**
+### RTH heartbeat cadence, 2026-12-08: the live seat `bl` ran **mean 27.3s
+### against an expected 25s** (pacing 2.5), max 242s, and its only two
+### in-session gaps over 120s (214s at 14:18, 242s at 14:48) coincide EXACTLY
+### with its A2 deferred-settle windows — by design, not memory. Variant **G,
+### the incoming live seat, ran mean 12.9s with ZERO gaps over 60s** — the
+### best-behaved process in the fleet, and structurally lighter than `bl`
+### because a 1-contract order cannot partially fill and so cannot trigger the
+### ORDER-010 escalation that starves the monitor. Swap-in averages **1 page/s
+### over 274 days of uptime** and 0–4 pages/s over 60s windows: the pages are
+### COLD, parked by the kernel, costing nothing. So the swap warning fires only
+### on ACTIVE paging (100 pages/s on a 15-minute average, ~100x the long-run
+### rate) and never on usage — warning on 55%-parked would be an alert that
+### says the system is working, which is the noise class this file keeps
+### recording.
+###
+### ⚠️ **A 15-SECOND sample read 136 pages/s and would have crossed that
+### threshold.** It is a burst; the 60s and long-run averages are 0–4. Stated
+### because it nearly set the threshold an order of magnitude too low, and
+### because it is the same denominator trap recorded for the GEX cap (a contract
+### COUNT where the decision turns on OI SHARE): check the AVERAGING WINDOW the
+### mechanism actually uses before calling a rate alarming.
+###
+### THREE PROCESS NOTES, all worth more than the fix:
+###
+### - 🔴 **Editing a file under a running mutation sweep left a MUTANT in the
+###   working tree.** The sweep restores from a backup taken before the edit, so
+###   stopping it mid-cycle left mutant #3 — "a MISSING backup is memoized too",
+###   which silences the alarm until midnight — sitting in `health_check.sh`.
+###   The suite was green at the time only because it had not been re-run. Caught
+###   by diffing against the stray `.mutbak`, not by review. Never edit files
+###   under a live mutation run.
+### - **The test suite found a real defect in the fix itself.** The first version
+###   ran `timeout … gsutil …` with no fallback; on a platform without `timeout`
+###   the pipeline exits 127 — neither 0 nor 124 — so it landed in the `missing`
+###   branch, and **a missing TOOL produced a phantom backup incident**. Now
+###   prefers `timeout`, then `gtimeout`, else probes unbounded: an unbounded
+###   call is a performance problem, a false "missing" is a false alarm.
+###
+### - **The mutation sweep found two TIMING-DEPENDENT tests of a timing guard.**
+###   The same-second test set the previous timestamp to `int(time.time())` and
+###   trusted the block to run inside that second; it did not, dt became 1, and
+###   the division-by-zero path was never executed — so removing the dt guard
+###   left all 52 tests GREEN. A neighbouring rate test asserted 10 pages/s and
+###   got 9 for the same reason. Both now run against a FROZEN `date`, with a
+###   control proving the freeze takes effect. A timing-dependent test of a
+###   timing guard is no test at all, and only mutation testing showed it.
+###
+### Tests: tests/test_argus_run_budget_2026_12_09.py (60, + 5 that need bash 4+
+### and so run in CI rather than on macOS). The three new decision blocks are
+### EXTRACTED FROM THE SCRIPT and executed, and the CI set runs the whole script
+### end to end — including a SIGTERM mid-run asserting the marker survives.
+### `VMSTAT_FILE` is overridable for the same reason `CALYPSO_DIR` is: the rate
+### arithmetic has a division and a reboot guard, and neither is testable with a
+### literal path. Mutation-verified: 19 mutants, all caught.
+
+
 ### 2026-12-08 — the daily-summary skip line named a cause that was
 ### demonstrably absent (three defects in one log line)
 ###

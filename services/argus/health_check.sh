@@ -46,6 +46,52 @@ VENV_PYTHON="${CALYPSO_DIR}/.venv/bin/python"
 HEALTH_LOG="${CALYPSO_DIR}/intel/argus/health_log.jsonl"
 INCIDENT_DIR="${CALYPSO_DIR}/intel/argus/incidents"
 NOTIFY_SCRIPT="${CALYPSO_DIR}/services/argus/notify.py"
+# Marker written at the start of every run and removed on normal completion.
+# Its PURPOSE is to survive being killed: see the run-completion check below.
+RUN_MARKER="${CALYPSO_DIR}/intel/argus/run_in_progress"
+# Memo of the ET date whose GCS backup object has already been seen (Check 8).
+BACKUP_PROBE_MEMO="${CALYPSO_DIR}/intel/argus/backup_verified_date"
+# Hard ceiling on the one NETWORK call this script makes (Check 8's gsutil).
+BACKUP_PROBE_TIMEOUT_S=20
+# argus.service's TimeoutStartSec, mirrored so the script can say how much of
+# its budget it used. A test fails if these two drift apart
+# (tests/test_argus_run_budget_2026_12_09.py) -- the same coupling discipline
+# as db_backup.timer <-> Check 8's expected date.
+ARGUS_TIMEOUT_BUDGET_S=180
+# Warn when a run gets within half the budget. This is the EARLY signal the
+# 2026-12-09 investigation found missing: a run that is merely slow is
+# invisible until the day it crosses the budget and is killed, at which point
+# it reports nothing at all.
+ARGUS_SLOW_RUN_WARN_S=90
+# Previous /proc/vmstat swap counters, so a RATE can be computed between runs.
+SWAP_PREV_FILE="${CALYPSO_DIR}/intel/argus/vmstat_swap_prev"
+# Pages/s of swap-IN, averaged over the gap between runs, that counts as real
+# thrash. DELIBERATELY NOT a threshold on swap USAGE: measured 2026-12-09 the
+# VM held ~1.1 GB of 2 GB swap with pswpin/pswpout rates of ~0 -- cold pages
+# parked by the kernel, costing nothing. Warning on that would be an alert
+# that says the system is working, which is the noise class this file keeps
+# recording. 100 pages/s ~= 400 KB/s sustained for 15 minutes.
+#
+# CALIBRATED, not guessed. Note this rate is a ~15-MINUTE average (the gap
+# between ARGUS runs), which smooths bursts heavily. Measured on the VM
+# 2026-12-09:
+#   long-run average over 274 days of uptime .... 1 page/s in, 1 out
+#   60-second averages, mid-RTH ................. 4, 0, 0 pages/s
+#   15-SECOND sample, mid-RTH ................... 136 pages/s  <- a burst
+# So 100 pages/s is ~100x the long-run average, and a 15-minute average that
+# high means sustained ~400 KB/s of paging. The 136 reading is exactly why the
+# averaging window matters: threshold a 15s sample at 100 and this warns on
+# ordinary bursts, which is the noise failure the paragraph above rejects.
+# The health log records the rate on every run, so this can be refined from
+# our own series rather than re-argued.
+SWAP_THRASH_PAGES_PER_S=100
+# Overridable ONLY so the rate arithmetic can be exercised against a fixture
+# (tests/test_argus_run_budget_2026_12_09.py) -- same reason CALYPSO_DIR is.
+# argus.service sets neither, so production reads the real kernel files. The
+# arithmetic below has a division and a reboot guard in it; neither is
+# testable at all if the input path is a literal, and macOS has no /proc.
+VMSTAT_FILE="${VMSTAT_FILE:-/proc/vmstat}"
+# `free` is shimmable on PATH, so the usage figure needs no override.
 STATE_FILE="${CALYPSO_DIR}/data/hydra_state.json"
 # I-H1: per-variant state files. Whichever variant holds the live paper seat
 # previously had ZERO ARGUS coverage — a crash/freeze/stale-state there
@@ -118,6 +164,34 @@ mkdir -p "$(dirname "${HEALTH_LOG}")" "${INCIDENT_DIR}"
 TIMESTAMP=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 FAILURES=()
 WARNINGS=()
+
+# --- Was the PREVIOUS run killed before it could finish? -------------------
+# A health check that is killed reports nothing: no health_log line, no
+# incident file, no alert. Until 2026-12-09 the only trace was
+# `argus.service: Failed with result 'timeout'` in the journal, and
+# `systemctl --failed` goes clean again the moment the next tick succeeds --
+# so the monitor could be blind and look perfectly healthy.
+#
+# MEASURED 2026-12-09: 33 kills in 10 days (1-2/day rising to 11 on 12-08),
+# and 20 of the 33 landed in the UTC-14 hour -- the market open, i.e. the
+# monitor was blind precisely when the fleet is busiest. Baseline run time was
+# 24s against a 60s TimeoutStartSec, which RTH contention (1.9 GB / 2 vCPU,
+# ~1.1 GB in swap, 30-51% iowait) pushed past the limit.
+#
+# This marker is deliberately NOT removed by a trap. A trap would run on
+# SIGTERM and erase the evidence of the exact event it exists to record, so
+# the file is removed only on the two NORMAL exit paths.
+RUN_STARTED_EPOCH=$(date +%s)
+if [[ -f "${RUN_MARKER}" ]]; then
+    _prev_start=$(cat "${RUN_MARKER}" 2>/dev/null || echo "")
+    if [[ "${_prev_start}" =~ ^[0-9]+$ ]]; then
+        _prev_age_min=$(( (RUN_STARTED_EPOCH - _prev_start) / 60 ))
+        WARNINGS+=("previous ARGUS run never completed (started ${_prev_age_min} min ago) — it was killed mid-check (TimeoutStartSec, OOM or reboot), so that cycle's fleet health is UNKNOWN, not healthy")
+    else
+        WARNINGS+=("previous ARGUS run never completed (start time unreadable) — that cycle's fleet health is UNKNOWN, not healthy")
+    fi
+fi
+echo "${RUN_STARTED_EPOCH}" > "${RUN_MARKER}" 2>/dev/null || true
 
 # ─── Helper: regular session window (broad) ──────────────────────────────
 # Returns 0 (true) on weekdays between 9 AM and 5 PM ET. The state-file
@@ -495,6 +569,50 @@ if [[ "${memory_pct}" -gt "${MEMORY_WARN_PCT}" ]]; then
     WARNINGS+=("Memory usage at ${memory_pct}% (threshold ${MEMORY_WARN_PCT}%)")
 fi
 
+# --- Swap (added 2026-12-09) -----------------------------------------------
+# The check above reads RAM ONLY -- `free`'s Mem: row -- so swap was invisible
+# to the health monitor. That is not a cosmetic gap: the kernel pushes cold
+# pages OUT in order to keep RAM available, so the RAM figure stays healthy
+# BECAUSE swap is filling. Measured 2026-12-09: 1,128 MB of 2,047 MB swap in
+# use, 94 MB of it belonging to the live paper seat, while memory_pct looked
+# unremarkable and this script reported ok.
+#
+# What the measurement ALSO showed, and why there is no usage threshold here:
+# the live seat was NOT stalling. RTH heartbeat cadence on 2026-12-08 was
+# mean 27.3s against an expected 25s, with 2 gaps over 120s in a full session
+# -- and variant G, the incoming live seat, ran mean 12.9s with ZERO gaps over
+# 60s. Parked swap pages were costing nothing. So this records a time series
+# and warns only on ACTIVE paging.
+swap_pct="N/A"
+swap_in_pps="N/A"
+swap_out_pps="N/A"
+if [[ -r "${VMSTAT_FILE}" ]]; then
+    swap_pct=$(free | awk '/Swap:/ {if ($2 > 0) printf "%.0f", $3/$2*100; else printf "0"}' 2>/dev/null || echo "N/A")
+    _now_epoch=$(date +%s)
+    _pswpin=$(awk '/^pswpin /{print $2}' "${VMSTAT_FILE}" 2>/dev/null || echo "")
+    _pswpout=$(awk '/^pswpout /{print $2}' "${VMSTAT_FILE}" 2>/dev/null || echo "")
+    if [[ "${_pswpin}" =~ ^[0-9]+$ ]] && [[ "${_pswpout}" =~ ^[0-9]+$ ]]; then
+        if [[ -r "${SWAP_PREV_FILE}" ]]; then
+            read -r _p_epoch _p_in _p_out < "${SWAP_PREV_FILE}" 2>/dev/null || true
+            if [[ "${_p_epoch}" =~ ^[0-9]+$ ]] && (( _now_epoch > _p_epoch )); then
+                _dt=$(( _now_epoch - _p_epoch ))
+                # A counter that went BACKWARDS means the host rebooted; the
+                # rate across a reboot is meaningless, so skip rather than
+                # report a negative or a huge number.
+                if (( _pswpin >= _p_in )) && (( _pswpout >= _p_out )); then
+                    swap_in_pps=$(( (_pswpin - _p_in) / _dt ))
+                    swap_out_pps=$(( (_pswpout - _p_out) / _dt ))
+                    if (( swap_in_pps > SWAP_THRASH_PAGES_PER_S )); then
+                        memory_status="warning"
+                        WARNINGS+=("ACTIVE swap thrash: ${swap_in_pps} pages/s paged IN over the last ${_dt}s (threshold ${SWAP_THRASH_PAGES_PER_S}) — processes are waiting on disk for memory, which adds latency to the stop monitor")
+                    fi
+                fi
+            fi
+        fi
+        echo "${_now_epoch} ${_pswpin} ${_pswpout}" > "${SWAP_PREV_FILE}" 2>/dev/null || true
+    fi
+fi
+
 # =========================================================================
 # CHECK 6: Log staleness — market hours only, suppressed on holidays
 # =========================================================================
@@ -588,16 +706,56 @@ else
                     TZ=America/New_York date -v-2d +%Y%m%d 2>/dev/null || \
                     echo "")
 fi
-if [[ -n "${expected_date}" ]] && command -v gsutil >/dev/null 2>&1; then
-    if gsutil -q stat "${GCS_BACKUPS}/hydra_state_${expected_date}.json" 2>/dev/null; then
+# 2026-12-09: this probe is the only NETWORK call in the script and it was
+# being made every 15 minutes -- ~96 times a day, measured at 2.1-2.5s each --
+# to answer a question that changes ONCE a day. Worse, it is unbounded: a hung
+# gsutil could consume the whole run budget and get the check killed.
+#
+# So: memoize the SUCCESS only. "Object X existed for past ET date D" cannot
+# later become false, so one confirmation per ET day is sufficient and the memo
+# self-invalidates when expected_date rolls over. A MISSING backup is NOT
+# memoized -- that is the alarm condition and must be re-probed every tick so
+# it keeps warning and so it clears by itself once the object appears.
+if [[ -z "${expected_date}" ]]; then
+    :   # could not compute a date (both `date` forms failed) — leave "ok"
+elif [[ "$(cat "${BACKUP_PROBE_MEMO}" 2>/dev/null)" == "${expected_date}" ]]; then
+    backup_status="ok"
+elif ! command -v gsutil >/dev/null 2>&1; then
+    backup_status="no_gsutil"
+    # Not a failure — gsutil may not be available on dev machines
+else
+    # `timeout` is coreutils: present on the VM, absent on stock macOS (where
+    # it is `gtimeout`). Found by the test suite 2026-12-09 -- with no
+    # `timeout` on PATH the whole probe exited 127 and the backup was reported
+    # MISSING, i.e. a missing TOOL produced a phantom backup incident. If
+    # neither binary exists we still probe, just unbounded: an unbounded call
+    # is a performance problem, a false "missing" is a false alarm.
+    _probe_bound=()
+    if command -v timeout >/dev/null 2>&1; then
+        _probe_bound=(timeout "${BACKUP_PROBE_TIMEOUT_S}")
+    elif command -v gtimeout >/dev/null 2>&1; then
+        _probe_bound=(gtimeout "${BACKUP_PROBE_TIMEOUT_S}")
+    fi
+    # ${a[@]+"${a[@]}"} so an EMPTY array is not an unbound-variable error
+    # under `set -u` on bash 3.2.
+    ${_probe_bound[@]+"${_probe_bound[@]}"} gsutil -q stat \
+        "${GCS_BACKUPS}/hydra_state_${expected_date}.json" >/dev/null 2>&1
+    _probe_rc=$?
+    if (( _probe_rc == 0 )); then
         backup_status="ok"
+        echo "${expected_date}" > "${BACKUP_PROBE_MEMO}" 2>/dev/null || true
+    elif (( _probe_rc == 124 )); then
+        # `timeout` exits 124 when IT killed the command. A killed probe has
+        # learned NOTHING, so reporting "missing" would invent an incident and
+        # reporting "ok" would invent an all-clear. It is UNCHECKED -- the same
+        # rule the feed-freshness audit runs on: a zero that nobody measured is
+        # not a healthy zero.
+        backup_status="unchecked"
+        WARNINGS+=("GCS backup probe TIMED OUT after ${BACKUP_PROBE_TIMEOUT_S}s for hydra_state_${expected_date}.json — NOT known missing and NOT known present")
     else
         backup_status="missing"
         WARNINGS+=("GCS backup missing: hydra_state_${expected_date}.json (run db_backup.service?)")
     fi
-elif ! command -v gsutil >/dev/null 2>&1; then
-    backup_status="no_gsutil"
-    # Not a failure — gsutil may not be available on dev machines
 fi
 
 # =========================================================================
@@ -629,6 +787,14 @@ done
 # =========================================================================
 # BUILD RESULT
 # =========================================================================
+# --- How much of the run budget did this take? -----------------------------
+# Appended here, BEFORE `overall` and the JSON line, so a slow run is counted
+# in the warnings total rather than discovered after the record is written.
+ARGUS_RUN_ELAPSED_S=$(( $(date +%s) - RUN_STARTED_EPOCH ))
+if (( ARGUS_RUN_ELAPSED_S >= ARGUS_SLOW_RUN_WARN_S )); then
+    WARNINGS+=("ARGUS run took ${ARGUS_RUN_ELAPSED_S}s of its ${ARGUS_TIMEOUT_BUDGET_S}s budget — a run that crosses the budget is KILLED and reports nothing, so treat this as the warning before blindness")
+fi
+
 overall="PASS"
 if [[ ${#FAILURES[@]} -gt 0 ]]; then
     overall="FAIL"
@@ -643,7 +809,7 @@ for _vid in "${VARIANT_IDS[@]}"; do
     variants_json="${variants_json}\"variant_${_vid}\":\"${VARIANT_STATUS[${_vid}]}\","
 done
 log_entry=$(cat <<JSONEOF
-{"timestamp":"${TIMESTAMP}","status":"${overall}","hydra":"${hydra_status}","heartbeat":"${heartbeat_status}","heartbeat_age_min":"${heartbeat_age_min}","breaker":"${breaker_status}","breaker_opens_today":"${breaker_opens_today}","disk_pct":"${disk_pct}","disk":"${disk_status}","memory_pct":"${memory_pct}","memory":"${memory_status}","log":"${log_status}","log_age_min":"${log_age_min}","state_file":"${state_status}","backup":"${backup_status}",${variants_json}"failures":${#FAILURES[@]},"warnings":${#WARNINGS[@]}}
+{"timestamp":"${TIMESTAMP}","status":"${overall}","hydra":"${hydra_status}","heartbeat":"${heartbeat_status}","heartbeat_age_min":"${heartbeat_age_min}","breaker":"${breaker_status}","breaker_opens_today":"${breaker_opens_today}","disk_pct":"${disk_pct}","disk":"${disk_status}","memory_pct":"${memory_pct}","memory":"${memory_status}","swap_pct":"${swap_pct}","swap_in_pps":"${swap_in_pps}","swap_out_pps":"${swap_out_pps}","log":"${log_status}","log_age_min":"${log_age_min}","state_file":"${state_status}","backup":"${backup_status}","run_elapsed_s":${ARGUS_RUN_ELAPSED_S},"run_budget_s":${ARGUS_TIMEOUT_BUDGET_S},${variants_json}"failures":${#FAILURES[@]},"warnings":${#WARNINGS[@]}}
 JSONEOF
 )
 
@@ -669,8 +835,10 @@ if [[ "${overall}" == "FAIL" ]]; then
         echo "WARNING: Cannot send alert — notify.py or venv python not found" >&2
     fi
     echo "ARGUS: FAIL (${#FAILURES[@]} failures, ${#WARNINGS[@]} warnings)"
+    rm -f "${RUN_MARKER}"
     exit 1
 fi
 
-echo "ARGUS: PASS (${#WARNINGS[@]} warnings)"
+rm -f "${RUN_MARKER}"
+echo "ARGUS: PASS (${#WARNINGS[@]} warnings, ${ARGUS_RUN_ELAPSED_S}s of ${ARGUS_TIMEOUT_BUDGET_S}s budget)"
 exit 0
