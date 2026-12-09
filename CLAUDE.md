@@ -687,9 +687,30 @@ overwrites the paper credentials the live seat is trading on. Procedure:
 > count-based hard halt at all** — its triggers are dollar- and integrity-based. Do not reach for
 > `LIVE_HALT_CRITERIA.md` when reasoning about G.
 >
-> **Still on the operator before a flip:** the G-3 **approval commit** (Guard 4 refuses without it), a
-> fresh same-ET-day paper smoke, the `strategy_taxonomy.py` status swap, and a non-FOMC/non-T+1 day.
-> ⚠️ **FOMC is 2026-12-09.**
+> **Still outstanding before the flip — REHEARSED against the live VM 2026-12-08 19:41 ET**
+> with `scripts/flip_g_live.sh --check` (added that day: runs all eight guards read-only and
+> returns before the first mutation; `exit 1` = would abort, and the summary names every blocker
+> in ONE pass). ⚠️ **Corrected 2026-12-08: this line listed the G-3 approval commit as
+> outstanding and it is NOT — the operator adopted the halt criteria on 2026-12-07**
+> (`ba3693eb`, *"Adopt as drafted, I commit"*, pinned to the document hash), so Guard 4 passes.
+> A stale blocker on a go-live list is this file's own worst defect class; re-run `--check`
+> rather than reading any list here.
+>
+> | guard | rehearsal verdict, 2026-12-08 19:41 ET | resolves |
+> |---|---|---|
+> | 1 broker session | ✅ pass | — |
+> | 2 same-ET-day smoke PASS | ❌ blocks | run it Friday during RTH |
+> | 3 two-key arming gate deployed | ✅ pass (live on the VM) | — |
+> | 4 halt-criteria approval commit | ✅ pass (`ba3693eb`, 12-07) | — |
+> | 5 FOMC window | ❌ blocks — *"first live session 2026-12-09 is an FOMC ANNOUNCEMENT day"* | a Friday flip's first session is Mon 12-14 |
+> | 6 taxonomy declares new seat | ❌ blocks — VM still reads `g=dry_run_locked bl=live` | merge PR #8 + pull + clear `__pycache__` |
+> | 7 account flat | ❌ blocks — 2 open positions at 19:41 | after the close + settlement |
+> | 8 settled today | ❌ `bl` PENDING / ✅ `g` confirmed | settlement books ~21:45–22:37 ET |
+>
+> 🔑 **Guard 8's split verdict is the guard working, not a fault:** `bl` is the only variant
+> holding real broker positions, so its `daily_summaries` row waits for real settlement, while
+> the dry-run variants settle instantly at the close. That asymmetry is exactly why "flat"
+> (~16:00 ET) is not "settled" (~21:45 ET). ⚠️ **FOMC is 2026-12-09.**
 
 **Live-seat swap (2026-10-09) — B → `bl`.** The live paper seat moved to `bl`, which runs **the same `BrandonHydraStrategy` code on a grid shifted to start at old-B's slot #6** (12:15 instead of 09:45). B keeps id `b`, is displayed as **B-A**, and continues as a dry-run shadow on its original clock — so it is the *control*, not a retired variant. Everything that follows the live seat followed automatically (`live_seat_id()` → `bl`, dashboard canonical paths, alert identity); the agents' `read_db` was repointed by hand (see the Agent Suite section). Two keys had been COPIED from b and had to be un-copied: `logging.log_dir` (bl was writing into B-A's log file and its shared `trades.json`) and `metrics_epoch_date` (b's 2026-07-24 swap date, which bl has no history before). Both are now pinned by `tests/test_variant_log_isolation_2026_10_09.py`.
 
