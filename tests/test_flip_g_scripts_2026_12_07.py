@@ -41,6 +41,21 @@ def idx(text: str, pattern: str) -> int:
     return m.start()
 
 
+def banner(text: str, n: int) -> int:
+    """Offset of the `# -- Guard N` SECTION HEADER, not of any mention of it.
+
+    Anchored on the banner because a bare search for "Guard 6" matches prose
+    too: on 2026-12-08 the header gained a sentence naming Guard 2 and Guard 6,
+    which put the first "Guard 6" match ABOVE Guard 5 and silently collapsed
+    `t[idx("Guard 5"):idx("Guard 6")]` to an empty slice. The test then failed
+    on "no ERR-handling branch found" — a true result for an empty string, and
+    nothing to do with the guard it claimed to be checking.
+    """
+    m = re.search(r"^#\s*\u2500+\s*Guard %d\b" % n, text, re.M)
+    assert m, f"no section banner for Guard {n}"
+    return m.start()
+
+
 class TestBothScriptsExist:
     @pytest.mark.parametrize("p", [LIVE, BACK])
     def test_present_and_executable(self, p):
@@ -159,6 +174,10 @@ class TestRollbackUnarms:
 
 
 class TestGuardsAbortRatherThanContinue:
+    """A guard may terminate with a bare `exit` or via `check_or_exit`
+    (added 2026-12-08): the shim exits identically in a real run and defers
+    only under the read-only --check rehearsal. Both are fail-closed."""
+
     REQUIRED = [
         ("broker health", r"/health"),
         ("fresh smoke sentinel", r"last_pass\.txt"),
@@ -209,9 +228,9 @@ class TestGuardsAbortRatherThanContinue:
         """An unevaluable event check must ABORT, not warn-and-continue: this is
         the one guard protecting an uncapped position from a Fed announcement."""
         t = body(LIVE)
-        seg = t[idx(t, r"Guard 5"):idx(t, r"Guard 6")]
+        seg = t[banner(t, 5):banner(t, 6)]
         branch = self._err_branch(seg)
-        assert re.search(r"\bexit [01]\b", branch), (
+        assert re.search(r"\bexit [01]\b|check_or_exit \"", branch), (
             "the FOMC guard's unevaluable branch does not exit — an uncapped "
             f"seat could be armed into a Fed event. Branch was:\n{branch}")
         assert "ABORT" in branch
@@ -224,7 +243,7 @@ class TestGuardsAbortRatherThanContinue:
             start = idx(t, r'if \[ "\$openpos" = "ERR" \]')
             branch = t[start:start + 1200]
             branch = self._err_branch("grep -q ERR\n" + branch[branch.index("\n") + 1:])
-            assert re.search(r"\bexit [01]\b", branch), (
+            assert re.search(r"\bexit [01]\b|check_or_exit \"", branch), (
                 f"{p.name}: flat guard does not exit on an unreadable book:\n{branch}")
             assert "proceeding on operator timing" not in branch, (
                 f"{p.name}: flat guard warns and continues on an unreadable book")

@@ -9,6 +9,82 @@ Account: paper only on this branch. Saxo Bank has been removed end-to-end
 — see Version History 2.0.0-rc.1 and `docs/migration/HYDRA_STANDALONE_REWRITE_PLAN.md`.
 
 
+### 2026-12-08 (later) — `flip_g_live.sh --check`, and the rehearsal immediately
+### found a line of the flip script that bash was EXECUTING.
+###
+### 1. **`--check`: a read-only rehearsal of the flip.** Eight guards, and until
+###    now the only way to learn that one would abort was to run the real flip at
+###    22:45 on flip night. Two guards had already needed correcting for exactly
+###    that (Guard 2's RTH sequencing trap, Guard 6's missing taxonomy row), and
+###    both were found by reading rather than running. `--check` runs every guard
+###    read-only and returns BEFORE the first mutation; exit 0 = would proceed,
+###    exit 1 = would abort, and the summary names every blocker. It deliberately
+###    CONTINUES past a failing guard (the one behavioural difference from a real
+###    run) so one rehearsal names them all; all eight are read-only probes, so
+###    nothing downstream depends on an earlier one having passed.
+###
+### 2. 🔴 **An unknown argument used to fall through to a real flip.**
+###    `flip_g_live.sh --dry-run` — a flag that does not exist — was ignored, and
+###    the script armed an undefined-risk strategy anyway. Now exits 2.
+###
+### 3. 🔴 **Found BY RUNNING IT: a line of bare box-drawing characters that bash
+###    executes.** Inserting Guard 8 earlier the same day split the
+###    `# ── Config edit helper ────` banner across two lines, leaving the second
+###    without its `#`. `bash -n` accepts it (a stray command is valid syntax) and
+###    all 25 Guard-8 tests passed against it, because they PARSE the script. Only
+###    executing it produced `line 290: ────: command not found`. Harmless by luck
+###    — no `set -e`, and the characters are not a real command — but a line of the
+###    flip script was being executed rather than read, and it would have printed
+###    a confusing error into the one log an operator reads while arming naked
+###    shorts. This is the `source-grep tests are blind` lesson again, in a file
+###    written the same day as the lesson was re-recorded.
+###
+### 4. **Telegram poll noise: 33 WARNINGs a day that all meant "recovered".**
+###    `_consecutive_errors % ERROR_LOG_INTERVAL == 1` is true at 1, so the FIRST
+###    failure of every run always warned; the suppression only ever covered
+###    attempts 2..60 of a sustained outage. Measured on variant A 2026-12-08:
+###    **33 poll failures in one session, every single one of them "error #1"** —
+###    i.e. recovered on the next 5s poll. So the rate limiter had never
+###    suppressed anything, while the only population that actually occurs filled
+###    the log an operator greps for real faults. Now: a run shorter than
+###    `ERROR_WARN_AFTER` (3 ≈ 15s) is DEBUG, at/above it is a WARNING naming the
+###    consequence ("commands are not being received") and still rate-limited, a
+###    run that warned gets an explicit RECOVERED line, and the DEBUG-suppressed
+###    blips are disclosed as an hourly INFO aggregate — suppressed must not mean
+###    unexamined (the FEED_DELAYED/UNCHECKED rule). Variant A only; the poller
+###    keys on raw `HYDRA_VARIANT_ID`, not on `status`/`is_primary`, so the G
+###    promotion does not move it.
+###
+### 5. **A test's slice was anchored on prose.** `idx(t, "Guard 5")..idx(t,
+###    "Guard 6")` took FIRST matches, so a header sentence mentioning Guard 6 put
+###    that match above Guard 5 and silently collapsed the slice to "". The test
+###    then failed on "no ERR-handling branch found" — true for an empty string,
+###    and nothing to do with the guard it claimed to check. Now anchored on the
+###    `# ── Guard N` banner.
+###
+### MEASURED, NOT CHANGED (report, don't tune): the rate gate after `gf` started
+### runs at **73.7% of calls waiting, mean 234.7 ms** (was 72% / 195 ms with nine
+### processes). `portfolio:positions` is **36.6% of all calls (48,120)** — about
+### 24k per trading day, ~1.03/s across RTH against ~0.42/s if it were one read
+### per heartbeat, i.e. roughly 2.5 reads per heartbeat. A per-iteration memo
+### would be the obvious lever and is deliberately NOT being taken: position
+### reads lag a fill ~20s, and a stale pair of them is precisely what falsified
+### the guard premise in the 2026-10-19 A2 over-close incident. Not before a
+### naked-short promotion, and not without its own audit. Sampled over 448s after
+### the close the whole fleet made **2** IBKR calls, so there is no after-hours
+### leak — the load is entirely RTH.
+###
+### Tests: tests/test_flip_g_check_mode_2026_12_08.py (25, which EXECUTE the
+### script: --help, an unknown arg, and a full --check all terminate before
+### touching anything) + tests/test_telegram_poll_noise_2026_12_08.py (25, which
+### execute the real failure/success methods and include four controls that
+### reproduce the original predicate). Mutation-verified: 6 mutants on the flip
+### script (removing the --check gate, re-splitting the banner, a guard exiting
+### directly, an unknown arg falling through, the shim returning in a real run,
+### the shim hardcoding exit 0) and 7 on the poller — all 13 caught. Full suite
+### 7,129 passed, 17 skipped, 0 failed.
+
+
 ### 2026-12-08 — variant G promoted to the live paper seat (effective 2026-12-11),
 ### and the promotion found a SIXTH instance of the fleet-list defect plus a
 ### settlement-timing hazard in the flip script itself.

@@ -1104,6 +1104,16 @@ variant has **no protective wings and no loss cap**, so three things are differe
 #    strategy declares status="live", so a half-done swap fails the suite.
 gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot   --command="sudo -u calypso bash -c 'cd /opt/calypso && git pull && find bots shared -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null; echo Cache cleared'"
 
+# 0a. REHEARSE THE GUARDS (new 2026-12-08). Read-only: evaluates all eight
+#     guards and returns BEFORE the first mutation, naming every blocker in one
+#     pass rather than one per flip-night. Run it the DAY BEFORE and again right
+#     before the real flip.
+#       exit 0 = every guard clear   exit 1 = would abort (summary names which)
+#     ⚠️ Guard 2 requires a paper-smoke PASS dated TODAY ET, so a rehearsal on
+#     any day without one will correctly report Guard 2 as blocking. That is the
+#     expected Thursday result, not a defect — read the OTHER seven.
+sudo /opt/calypso/scripts/flip_g_live.sh --check
+
 # 0b. DEPLOY THE FRONTEND. `git pull` does NOT update what the browser is
 #     served — the dashboard UI is a BUILT artifact in
 #     dashboard/frontend/dist/, and `flip_g_live.sh` STEP 4 restarts only the

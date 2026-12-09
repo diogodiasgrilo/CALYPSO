@@ -99,7 +99,12 @@ class TestGuardExistsAndRunsFirst:
 
     def test_guard_exits_without_touching_anything_when_pending(self, guard8: str):
         pending = guard8[guard8.index("        PENDING)"):guard8.index("        *)")]
-        assert re.search(r"\bexit 0\b", pending), (
+        # A guard terminates EITHER with a bare `exit` or, since 2026-12-08, via
+        # `check_or_exit "<label>"` — which exits identically in a real run and
+        # only defers under --check (the read-only rehearsal). Both are
+        # fail-closed; see tests/test_flip_g_check_mode_2026_12_08.py, which
+        # EXECUTES the shim in both modes to prove it.
+        assert re.search(r"\bexit 0\b|check_or_exit \"", pending), (
             f"the PENDING branch does not exit:\n{pending}")
         assert "set_key" not in pending and "systemctl" not in pending, (
             "the PENDING branch mutates state before exiting")
@@ -159,7 +164,12 @@ class TestReadsTheRightSignal:
 class TestFailsClosed:
     def test_unreadable_db_aborts_rather_than_proceeding(self, guard8: str):
         catchall = guard8[guard8.index("        *)"):]
-        assert re.search(r"\bexit 0\b", catchall), (
+        # A guard terminates EITHER with a bare `exit` or, since 2026-12-08, via
+        # `check_or_exit "<label>"` — which exits identically in a real run and
+        # only defers under --check (the read-only rehearsal). Both are
+        # fail-closed; see tests/test_flip_g_check_mode_2026_12_08.py, which
+        # EXECUTES the shim in both modes to prove it.
+        assert re.search(r"\bexit 0\b|check_or_exit \"", catchall), (
             f"the error branch does not exit:\n{catchall}")
         assert "SKIP" not in catchall.upper(), (
             "an unreadable database must not be reported as a skip — SKIP does "
