@@ -27,6 +27,22 @@
 #
 # Halt criteria: docs/migration/G_HALT_CRITERIA.md  (GH1-GH11)
 # Rollback:      scripts/flip_g_rollback.sh         (flatten G first)
+#
+# ── REHEARSAL: flip_g_live.sh --check ─────────────────────────────────────────
+# Runs every guard READ-ONLY and returns BEFORE the first mutation, printing a
+# per-guard verdict. Added 2026-12-08 because there was no way to learn that a
+# guard would abort except by running the real flip at 22:45 on flip night --
+# and two guards had already had to be corrected for exactly that (Guard 2's
+# RTH sequencing trap, Guard 6's missing taxonomy row). Needs root, like the
+# flip itself, because the guards probe through `runuser`.
+#
+# --check differs from the real run in ONE way, deliberately: a failing guard is
+# RECORDED and the remaining guards still run, so one rehearsal names every
+# blocker instead of only the first. Nothing downstream of a guard depends on an
+# earlier guard having passed -- all eight are read-only probes.
+#
+#   exit 0 = every guard clear, the flip would proceed
+#   exit 1 = at least one guard would ABORT (the summary names which)
 set -uo pipefail
 
 VENV=/opt/calypso/.venv/bin/python
@@ -35,11 +51,43 @@ CFG_BL=/opt/calypso/bots/hydra/config/config_variant_bl.json
 AGENTS=/opt/calypso/services/agents_config.json
 log() { echo "flip_g_live: $*"; }
 
+# ── Mode ──────────────────────────────────────────────────────────────────────
+# An UNRECOGNISED argument must never fall through to a real flip: before this
+# existed, `flip_g_live.sh --dry-run` (a flag that does not exist) ignored the
+# typo and armed an undefined-risk strategy.
+CHECK=0
+case "${1:-}" in
+    "")            ;;
+    --check|-n)    CHECK=1 ;;
+    --help|-h)
+        log "usage: flip_g_live.sh [--check]"
+        log "  (no args)  perform the swap: bl -> dry-run, G -> live paper seat"
+        log "  --check    run every guard READ-ONLY, report, change nothing"
+        exit 0
+        ;;
+    *)
+        log "ABORT: unknown argument '${1}'. Use --check to rehearse, or no"
+        log "       arguments to perform the swap. Refusing to guess."
+        exit 2
+        ;;
+esac
+[ "$CHECK" = 1 ] && log "=== --check: READ-ONLY rehearsal, nothing will be changed ==="
+
+# Records a guard that would ABORT. In a real run it exits immediately, exactly
+# as the bare `exit` it replaced did ($2 preserves that guard's own code). In
+# --check it records and returns, so the rest of the guards still report.
+FAILED=""
+check_or_exit() {   # $1 = guard label, $2 = exit code for a REAL run (default 0)
+    FAILED="${FAILED}${FAILED:+, }$1"
+    [ "$CHECK" = 1 ] && return 0
+    exit "${2:-0}"
+}
+
 # ── Guard 1 — broker session must be live RIGHT NOW ───────────────────────────
 h=$(curl -s --max-time 6 http://127.0.0.1:8788/health 2>/dev/null || true)
 if ! echo "$h" | grep -qE '"connected": ?true'; then
     log "ABORT: broker /health not connected ($h) — leaving bl/G unchanged"
-    exit 0
+    check_or_exit "Guard 1 (broker session)"
 fi
 
 # ── Guard 2 — require a FRESH (today ET) paper-smoke PASS sentinel ────────────
@@ -48,7 +96,7 @@ today=$(TZ=America/New_York date +%F)
 if ! grep -q "^${today} PASS" "$SENT" 2>/dev/null; then
     log "ABORT: no fresh ($today ET) paper-smoke PASS at $SENT — not swapping."
     log "       Run one TODAY first: sudo systemctl start broker-paper-smoke"
-    exit 0
+    check_or_exit "Guard 2 (fresh paper-smoke PASS)"
 fi
 
 # ── Guard 3 — the two-key arming gate MUST be deployed ────────────────────────
@@ -60,7 +108,7 @@ if ! grep -q "_assert_live_arming_allowed" "$GSTRAT"; then
     log "ABORT: the G live-arming gate is NOT deployed (no _assert_live_arming_allowed"
     log "       in $GSTRAT). G is still hard-locked: flipping dry_run would crash-loop"
     log "       the unit. git pull + clear __pycache__ first."
-    exit 0
+    check_or_exit "Guard 3 (two-key arming gate deployed)"
 fi
 
 # ── Guard 4 — the halt criteria must be ADOPTED, not merely written ───────────
@@ -71,7 +119,7 @@ if ! runuser -u calypso -- git -C /opt/calypso log --oneline --all \
     log "       Read docs/migration/G_HALT_CRITERIA.md, then from a clone run:"
     log "         git commit --allow-empty -m 'approved: variant G halt criteria ...'"
     log "       G is UNDEFINED RISK — do not arm it against an unadopted draft."
-    exit 0
+    check_or_exit "Guard 4 (halt criteria approval commit)"
 fi
 
 # ── Guard 5 — never arm an uncapped structure into a Fed announcement (G-1) ───
@@ -113,11 +161,11 @@ if echo "$ev" | grep -q "^BAD:"; then
     log "ABORT: ${ev#BAD:}"
     log "       G is the only undefined-risk variant. Do not let its FIRST live"
     log "       session be a Fed event. Flip after the event window instead."
-    exit 0
+    check_or_exit "Guard 5 (FOMC window)"
 elif echo "$ev" | grep -q "ERR"; then
     log "ABORT: could not evaluate the FOMC window ($ev) — refusing to guess for"
     log "       an undefined-risk seat. Fix the check, then re-run."
-    exit 0
+    check_or_exit "Guard 5 (FOMC window unreadable)"
 else
     log "event window clear: $ev"
 fi
@@ -138,10 +186,10 @@ if echo "$tax" | grep -q "STALE"; then
     log "ABORT: taxonomy still declares the old seat — $tax"
     log "       Deploy the strategy_taxonomy.py status swap (g->live, bl->"
     log "       dry_run_shadow) and clear __pycache__ first."
-    exit 0
+    check_or_exit "Guard 6 (taxonomy declares new seat)"
 elif echo "$tax" | grep -q "ERR"; then
     log "ABORT: could not read the taxonomy ($tax) — not swapping blind."
-    exit 0
+    check_or_exit "Guard 6 (taxonomy unreadable)"
 fi
 
 # ── Guard 7 — the shared paper account must be FLAT ───────────────────────────
@@ -161,16 +209,84 @@ if [ "$openpos" = "ERR" ] || echo "$openpos" | grep -q "ERR:"; then
     log "ABORT: could not read broker positions ($openpos)."
     log "       A same-strike merge is THE failure mode of this swap (42% collision"
     log "       rate) — do not proceed without confirming the account is flat."
-    exit 0
+    check_or_exit "Guard 7 (positions unreadable)"
 elif [ "$openpos" != "0" ]; then
     log "ABORT: broker shows $openpos open position(s) — the account is not flat."
     log "       Run AFTER the close + settlement, or flatten first."
-    exit 0
+    check_or_exit "Guard 7 (account not flat)"
 else
     log "account flat (0 open positions) — safe to swap."
 fi
 
-# ── Config edit helper ────────────────────────────────────────────────────────
+# ── Guard 8 — every variant this script RESTARTS must have SETTLED today ──────
+# Guard 7 proves the account is FLAT, which it is from ~16:00 ET once 0DTE
+# positions expire. That is NOT the same as settled. Settlement books hours
+# later (~21:45-22:37 ET), and restarting a strategy with settlement pending is
+# a KNOWN, EXPENSIVE bug: a post-close restart left a stale SPX price in state
+# and booked a phantom -$6,036.92 (memory settlement_stale_spx_bug; CLAUDE.md
+# "Stale-SPX settlement bug"). So a 16:30 flip passes Guards 1-7 with every
+# check green and walks straight into it.
+#
+# The observable signal is the variant's own daily_summaries row for today ET:
+# it is written at settlement, and it is written even on a day with no entries
+# (verified: bl 2026-12-03 -> entries_placed=0, net_pnl=0.0), so "no row" means
+# "not settled yet", never "quiet day".
+#
+# SETTLE_IDS must list every unit the script restarts. Kept explicit, because
+# bash cannot read its own call graph — and pinned by
+# tests/test_flip_g_settlement_guard_2026_12_08.py, which parses the
+# `systemctl restart hydra_variant_*` lines below and FAILS if one is missing.
+# This repo has shipped the "fleet list written against what existed then"
+# defect five times; a test is the only thing that has ever stopped it.
+SETTLE_IDS="bl g"
+_today_et=$(TZ=America/New_York date +%F)
+for vid in $SETTLE_IDS; do
+    res=$(runuser -u calypso -- "$VENV" - "$vid" "$_today_et" <<'SETTLEPY' 2>/dev/null || echo "ERR:python"
+import os
+import sqlite3
+import sys
+
+vid, today = sys.argv[1], sys.argv[2]
+db = "/opt/calypso/data/variant_%s/backtesting.db" % vid
+if not os.path.exists(db):
+    print("ERR:no such db %s" % db)
+    raise SystemExit(0)
+try:
+    con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+    # sqlite3.connect is LAZY: a WAL database whose -shm sidecar cannot be
+    # created fails on the first EXECUTE, not at open. Probe, do not assume
+    # (the 2026-11-16 gating-audit finding).
+    con.execute("SELECT 1").fetchone()
+    n = con.execute(
+        "SELECT COUNT(*) FROM daily_summaries WHERE date = ?", (today,)
+    ).fetchone()[0]
+    con.close()
+    print("OK" if n else "PENDING")
+except Exception as e:
+    print("ERR:%s: %s" % (type(e).__name__, e))
+SETTLEPY
+)
+    case "$res" in
+        OK)
+            log "settlement confirmed for $vid (daily_summaries row for $_today_et ET)"
+            ;;
+        PENDING)
+            log "ABORT: $vid has NOT settled today yet — no daily_summaries row for"
+            log "       $_today_et ET. Guard 7 saw a FLAT account, but flat happens at"
+            log "       ~16:00 ET and settlement books ~21:45-22:37 ET. Restarting now"
+            log "       risks the stale-SPX phantom-P&L bug (-\$6,036.92 once)."
+            log "       Wait for settlement, then re-run — nothing has been changed."
+            check_or_exit "Guard 8 (settlement pending)"
+            ;;
+        *)
+            log "ABORT: could not confirm settlement for $vid ($res)."
+            log "       Refusing to restart a strategy blind — see the stale-SPX bug."
+            check_or_exit "Guard 8 (settlement unconfirmable)"
+            ;;
+    esac
+done
+
+# ── Config edit helper ────────────────────────────────────────────────────
 set_key() {
     local label="$1" cfg="$2" key="$3" val="$4"
     runuser -u calypso -- "$VENV" - "$cfg" "$key" "$val" <<'PY'
@@ -200,7 +316,22 @@ from bots.hydra.strangle_strategy import StrangleStrategy
 print(StrangleStrategy.LIVE_ACK_SENTINEL)" 2>/dev/null)
 if [ -z "$ACK" ]; then
     log "ABORT: could not read LIVE_ACK_SENTINEL from the deployed code."
-    exit 1
+    check_or_exit "ACK sentinel readable" 1
+fi
+
+# ── --check STOPS HERE: everything above is read-only, everything below MUTATES
+# This must sit immediately before STEP 1. A test asserts no mutating command
+# (set_key / systemctl / git commit) appears above it.
+if [ "$CHECK" = 1 ]; then
+    if [ -n "$FAILED" ]; then
+        log "=== CHECK RESULT: WOULD ABORT ==="
+        log "    blocking: $FAILED"
+        log "    Nothing was changed. Fix the above, then re-run --check."
+        exit 1
+    fi
+    log "=== CHECK RESULT: ALL GUARDS CLEAR — the flip would proceed ==="
+    log "    Nothing was changed. Re-run without --check to perform the swap."
+    exit 0
 fi
 
 # ── STEP 1 — bl OFF the live seat FIRST (stop real orders + alerts) ───────────

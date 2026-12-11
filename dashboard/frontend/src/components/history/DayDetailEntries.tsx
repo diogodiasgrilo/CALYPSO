@@ -136,18 +136,28 @@ export function DayDetailEntries({
                   {e.override_reason || e.trend_signal || "\u2014"}
                 </td>
                 <td className="px-2 py-1.5 text-right font-mono text-text-secondary">
+                  {/* A STRANGLE (variant G) has no long wing — long_*_strike
+                      is permanently 0, so the unguarded `short/long` rendered
+                      "7280/0", a strike of zero that reads as a spread down to
+                      nothing. EntryCard already handled this; this table was
+                      missed, which made it the History page's version of the
+                      same defect. Matches EntryCard's wording exactly. */}
                   {putOnly
                     ? "\u2014"
-                    : e.short_call_strike > 0
+                    : !(e.short_call_strike > 0)
+                    ? "\u2014"
+                    : e.long_call_strike > 0
                     ? `${e.short_call_strike}/${e.long_call_strike}`
-                    : "\u2014"}
+                    : `${e.short_call_strike} (naked)`}
                 </td>
                 <td className="px-2 py-1.5 text-right font-mono text-text-secondary">
                   {callOnly
                     ? "\u2014"
-                    : e.short_put_strike > 0
+                    : !(e.short_put_strike > 0)
+                    ? "\u2014"
+                    : e.long_put_strike > 0
                     ? `${e.short_put_strike}/${e.long_put_strike}`
-                    : "\u2014"}
+                    : `${e.short_put_strike} (naked)`}
                 </td>
                 <td className="px-2 py-1.5 text-right font-mono text-text-primary">
                   ${(e.total_credit || 0).toFixed(2)}

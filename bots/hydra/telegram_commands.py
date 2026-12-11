@@ -98,8 +98,28 @@ class _TokenRedactingFilter(logging.Filter):
 POLL_INTERVAL = 5       # seconds between getUpdates calls
 REQUEST_TIMEOUT = 10    # HTTP timeout for Telegram API calls
 MAX_MESSAGE_LENGTH = 4096  # Telegram message limit
-# Only log persistent Telegram failures every 60th attempt (every 5 min)
+# Once a run of failures is WARNING-worthy, repeat only every 60th attempt
+# (every 5 min) so a real Telegram outage cannot flood the log.
 ERROR_LOG_INTERVAL = 60
+
+# How many CONSECUTIVE failures make a run an outage rather than a blip.
+#
+# WHY THIS EXISTS. The rate limiter above was written to suppress "persistent
+# Telegram failures", and it does -- but `_consecutive_errors % 60 == 1` is
+# true at 1, so the FIRST failure of every run always logged at WARNING.
+# Measured on variant A 2026-12-08: 33 poll failures in one session and every
+# single one of them was "error #1" -- i.e. recovered on the very next 5s
+# poll. The suppression had therefore never suppressed anything, while the one
+# population that actually occurs (an isolated network blip, self-healing in
+# 5 seconds) produced 33 warnings a day in the log an operator greps for real
+# faults. 3 consecutive failures is ~15s of genuinely unreachable Telegram.
+ERROR_WARN_AFTER = 3
+
+# Suppressed is not the same as hidden (the FEED_DELAYED / UNCHECKED rule: a
+# silent detector is indistinguishable from a healthy one). Blips are logged
+# individually at DEBUG and disclosed as an hourly INFO aggregate, so "no
+# Telegram warnings" cannot quietly mean "nobody counted".
+TRANSIENT_SUMMARY_INTERVAL = 3600.0
 
 # =========================================================================
 # EDITABLE CONFIG PARAMETERS
@@ -348,6 +368,10 @@ class TelegramCommandHandler:
         self._active_positions_callback: Optional[Callable[[], int]] = None
         self._config_path: Optional[str] = None
         self._consecutive_errors = 0
+        # Blips that recovered before they were ever worth a WARNING, and the
+        # start of the window they are counted over (see _on_poll_failure).
+        self._transient_errors = 0
+        self._transient_window_start = time.time()
         # /stop confirmation state
         self._pending_stop_confirm = False
         self._pending_stop_time: Optional[float] = None
@@ -457,16 +481,74 @@ class TelegramCommandHandler:
         while self._running:
             try:
                 self._check_commands()
-                self._consecutive_errors = 0
+                self._on_poll_success()
             except Exception as e:
-                self._consecutive_errors += 1
-                # Rate-limit error logging to avoid spam during Telegram outages
-                if self._consecutive_errors % ERROR_LOG_INTERVAL == 1:
-                    logger.warning(
-                        "Telegram command poll failed (error #%d): %s",
-                        self._consecutive_errors, e
-                    )
+                self._on_poll_failure(e)
             time.sleep(POLL_INTERVAL)
+
+    def _on_poll_success(self) -> None:
+        """End the current failure run, and account for it.
+
+        Three outcomes, because a run of 1 and a run of 200 are not the same
+        event: a clean poll says nothing, a blip is counted for the hourly
+        aggregate, and a run that had already warned gets an explicit recovery
+        line (an operator who saw the WARNING must be able to see it end --
+        otherwise the only way to know Telegram came back is the absence of
+        further warnings, which is also what a dead poller looks like).
+        """
+        n = self._consecutive_errors
+        self._consecutive_errors = 0
+        if n == 0:
+            return
+        if n >= ERROR_WARN_AFTER:
+            logger.info(
+                "Telegram command poll RECOVERED after %d consecutive failures (~%ds)",
+                n, n * POLL_INTERVAL,
+            )
+            return
+        self._transient_errors += n
+        self._maybe_log_transient_summary()
+
+    def _on_poll_failure(self, exc: BaseException) -> None:
+        """Log a poll failure at a severity that matches how long it has lasted.
+
+        Below ERROR_WARN_AFTER the poller is simply going to try again in
+        POLL_INTERVAL seconds and historically always succeeds, so DEBUG is the
+        honest level. At and above it, commands really are not being received
+        and that is a WARNING -- then rate-limited, because an outage must not
+        flood the log either.
+        """
+        self._consecutive_errors += 1
+        n = self._consecutive_errors
+        if n < ERROR_WARN_AFTER:
+            logger.debug(
+                "Telegram command poll failed (attempt %d of a run, retrying in %ds): %s",
+                n, POLL_INTERVAL, exc,
+            )
+            return
+        if (n - ERROR_WARN_AFTER) % ERROR_LOG_INTERVAL == 0:
+            logger.warning(
+                "Telegram commands UNAVAILABLE: %d consecutive poll failures "
+                "(~%ds). /status, /stop and every other command are not being "
+                "received. Last error: %s",
+                n, n * POLL_INTERVAL, exc,
+            )
+
+    def _maybe_log_transient_summary(self) -> None:
+        """Disclose the DEBUG-suppressed blips, at most once an hour."""
+        now = time.time()
+        elapsed = now - self._transient_window_start
+        if elapsed < TRANSIENT_SUMMARY_INTERVAL:
+            return
+        if self._transient_errors:
+            logger.info(
+                "Telegram command poll: %d transient failure(s) in the last "
+                "%.0f min, each recovered within %ds (individually at DEBUG)",
+                self._transient_errors, elapsed / 60.0,
+                ERROR_WARN_AFTER * POLL_INTERVAL,
+            )
+        self._transient_errors = 0
+        self._transient_window_start = now
 
     def _check_commands(self):
         """Fetch new updates from Telegram and route commands."""

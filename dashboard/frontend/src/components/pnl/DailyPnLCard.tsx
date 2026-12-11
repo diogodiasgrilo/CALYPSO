@@ -326,7 +326,7 @@ export function DailyPnLCard({ summary, cumulative, entries: entriesProp }: Dail
           </StatCell>
           <StatCell label={capitalLabel}>
             {hasCapitalHistory
-              ? `$${Math.round(avgCapitalPerDay).toLocaleString()}`
+              ? `$${Math.round(avgCapitalPerDay).toLocaleString("en-US")}`
               : <span className="text-text-dim" title={basis?.denominator}>—</span>}
           </StatCell>
         </div>
