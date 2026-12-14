@@ -9,6 +9,105 @@ Account: paper only on this branch. Saxo Bank has been removed end-to-end
 — see Version History 2.0.0-rc.1 and `docs/migration/HYDRA_STANDALONE_REWRITE_PLAN.md`.
 
 
+### 2026-12-13 — TWO MEASUREMENTS, NO CODE CHANGE. Both are recorded here
+### because the next reader will otherwise re-derive them from a wrong baseline,
+### which is exactly what happened to me on the first pass.
+###
+### 1. **`slippage_on_close` is NOT an execution metric — `quoted_mid_at_stop`
+###    is a STALE snapshot.** `_record_stop` takes it from
+###    `entry.call_spread_value` / `entry.put_spread_value`, which the monitor
+###    loop refreshes on its own cadence — so at an MKT-047 EOD flatten the
+###    "quoted mid" can be MINUTES old and the column silently blends execution
+###    quality with market movement since that sample.
+###
+###    Measured on the live seat 2026-12-11, whose three `early_close` events
+###    are `bl`'s **worst three of 47**: `quoted_mid_at_stop` read **297.50**
+###    for E#1/E#2, captured at **15:46:40** — four minutes before the flatten.
+###    The live book at 15:49:48 was short put 0.95/1.00, long put 0.40/0.45,
+###    i.e. a cross-the-spread cost of **$0.60/share = $420**, not $297.50.
+###    Against the ACTUAL touch rather than the stale mid:
+###
+###      E#1  paid $0.65/sh vs $0.60 touch  ->   +$35   (normal)
+###      E#2  paid $0.94/sh vs $0.60 touch  ->  +$238
+###      E#3  paid ~$0.94/sh vs $0.35 touch ->  +$413
+###
+###    So ~$650 of the $732.50 recorded sits in two events and E#1 was fine,
+###    where the raw column spreads the cost evenly across all three.
+###
+###    🔑 **The execution itself was good**: 5 of 6 legs filled AT OR BETTER
+###    than our own marketable limit (1.20->1.10, 0.40->0.45, 0.70->0.71,
+###    1.00->0.95, 1.50->1.34, 0.40->0.40). A reader who takes
+###    `slippage_on_close` at face value concludes the opposite.
+###
+###    ⚠️ **This also caveats every cross-variant fill comparison**, including
+###    the 2026-12-12 G-vs-`bl` one (G simulated +$8.34/contract against `bl`
+###    real +$9.31, B-A +$12.98). Both sides of that use this column, so the
+###    comparison stands — but neither figure is purely execution.
+###
+###    ⚠️ **And it corrects a benchmark I quoted wrong**: Friday was first
+###    measured against **$65.19**, which is `bl`'s BLENDED all-exits mean. Split
+###    by `exit_reason` the right baseline is **`early_close` n=47, mean
+###    +$44.57, median +$35.00** (`stop_loss` n=7, mean +$203.57) — so Friday
+###    was **5.5x** its own exit class, not the 4x first reported, and above
+###    even bl's stop-loss mean. **Always split exit_reason before quoting a
+###    close-cost average**; the two populations differ by 4.6x.
+###
+###    NOT fixed. Sampling the book at close time is the correct fix, but it
+###    lands in a money-path file (resetting the strict clean-day streak that
+###    gates real money) for a reporting-only column. Bundle it; do not spend
+###    the clock on it alone.
+###
+### 2. **Same-strike merges are ROUTINE, and the "we moved our own market"
+###    story does NOT generalise.** E#1 and E#2 held the identical 7060/7050
+###    put spread on 2026-12-11, so IBKR merged them at `(conid, side)` — the
+###    log shows `short_put (conid 943284162) sits at -14 against an expected
+###    -7` — and the A2 guard correctly read it as an incomplete fill rather
+###    than an over-fill to correct. E#2 then paid **$1.65 for the contract E#1
+###    had just bought at $1.10, 31 seconds earlier**, which looks like our own
+###    14-lot footprint in a thin 0DTE option.
+###
+###    Tested across `bl`'s whole history and **unsupported**:
+###      - shared short strikes on **11 of 18 multi-entry days (61%)**
+###      - of the 6 groups where both sides closed: first close
+###        **$36.67/contract**, later close **$41.19/contract**
+###      - direction **FLIPS in 3 of 6** (10-14, 11-12, 12-08 got CHEAPER)
+###    n=6 with mixed sign is not a mechanism. 2026-12-11 is the largest
+###    instance, not evidence of a pattern — do not cite it as one.
+###
+###    🔑 The 61% self-collision rate is the useful number, and it is operator
+###    context for the G promotion: CLAUDE.md records G and `bl` choosing the
+###    same short strike on **42% of shared sessions**, and this says `bl`
+###    collides with ITSELF more often than that. The merge hazard is ordinary,
+###    the A2 guard is what makes it survivable, and `flip_g_live.sh` demoting
+###    `bl` BEFORE promoting G is the right ordering.
+###
+###    Also measured and benign: E#3 was first SKIPPED by MKT-047 ("every alive
+###    short >= 20pt OTM") and then caught by `MKT-047-RECHECK` drifting back
+###    inside the cushion 13 minutes later. Its short put partial-filled 1 of 7
+###    at $0.95 and the residue was cancelled and re-sent with the limit raised
+###    **$1.00 -> $1.50**, filling at $1.34 (~$234 on 6 contracts). The RECHECK
+###    is a safety feature working; its cost is buying later and worse than the
+###    primary flatten would have. One observation — NOT a basis for tuning the
+###    retry escalation, which the 2026-09-27 config freeze exists to prevent.
+###
+###    🔑 **The flatten was correct risk management, not a leak.** SPX fell into
+###    the close to **7069** against short puts at **7060 and 7055** — 9 and 14
+###    points OTM, minutes from cash settlement, $7,000 max loss per entry. The
+###    heartbeat read "Put: 89% cushion" throughout, which is a misleading risk
+###    readout at that distance.
+###
+### 3. **Skip-reason attribution: the whipsaw filter runs BEFORE the FOMC T+1
+###    gate** (`strategy.py` ~8726 vs ~8744), so on a day that is both whipsawy
+###    and an FOMC T+1 the recorded reason is `WHIPSAW_SKIP` and the blackout
+###    never evaluates. Neither the decision nor the P&L changes — the entry is
+###    skipped either way — only `skipped_entries.reason` and the safety-event
+###    label do. Affects roughly 8 days a year.
+###
+###    Deliberately NOT reordered: `strategy.py` is ECONOMIC to
+###    `scripts/measurement_clock.py`, so a pure-attribution reorder would reset
+###    the strict clean-day streak that gates real money. Read the DATE against
+###    `shared/event_calendar.py` before attributing any skip on a T+1.
+
 ### 2026-12-09 — ARGUS, the health monitor, was being KILLED mid-check on up to
 ### 11 ticks a day, and nothing anywhere reported it.
 ###

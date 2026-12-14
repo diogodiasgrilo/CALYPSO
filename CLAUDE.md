@@ -309,6 +309,46 @@ is the governing window — mirrored by `base_strategy._confirm_window_seconds()
 **Stop-close slippage is the real cost at the stop, not the filter.** Over the live
 era on B+bl: **n=88, mean +$68/stop, total $6,017.50**.
 
+> 🔴 **`slippage_on_close` is NOT an execution metric, and a blended mean across
+> exit reasons is the wrong baseline (both measured 2026-12-13).** Two traps, and
+> I fell into the second one before catching it:
+>
+> 1. **`quoted_mid_at_stop` is a STALE snapshot.** `_record_stop` reads
+>    `entry.{call,put}_spread_value` — whatever the monitor loop last refreshed —
+>    so at an MKT-047 EOD flatten it can be **minutes old**, and the column
+>    silently blends execution quality with market movement since that sample.
+>    Measured on `bl` 2026-12-11: it read **297.50, captured 15:46:40**, four
+>    minutes before the flatten, while the live book at 15:49:48 implied a
+>    cross-the-spread cost of **$420**. Re-measured against the actual touch, the
+>    recorded $732.50 is really **+$35 / +$238 / +$413** across E#1/E#2/E#3 — not
+>    the even spread the column shows. And **5 of 6 legs filled AT OR BETTER than
+>    our own marketable limit**, so a reader taking the column at face value
+>    concludes the opposite of what happened.
+> 2. **Split by `exit_reason` before quoting any average** — the two populations
+>    differ by **4.6×**:
+>
+>    | `bl` exit type | n | mean | median |
+>    |---|---|---|---|
+>    | `early_close` | 47 | **+$44.57** | +$35.00 |
+>    | `stop_loss` | 7 | **+$203.57** | +$210.00 |
+>
+>    Friday 2026-12-11 was first benchmarked here against **$65.19**, the blended
+>    figure — making a **5.5×** outlier (ranks 1, 2 and 3 of all 47 early-closes)
+>    read as 4×.
+>
+> **Deliberately NOT fixed.** Sampling the book at close time is the right fix but
+> lands in a money-path file, resetting the strict clean-day streak that gates real
+> money, for a **reporting-only** column. Bundle it.
+>
+> ℹ️ Same-strike merges are **routine, not pathological**: `bl` shares a short
+> strike with itself on **11 of 18 multi-entry days (61%)** — more often than the
+> 42% G-vs-`bl` collision rate CLAUDE.md flags for the G promotion. The tempting
+> "a merged 14-lot moves our own thin 0DTE market" story is **unsupported**: over
+> the 6 groups where both sides closed, first close $36.67/contract vs later
+> $41.19, **direction flipping in 3 of 6**. The A2 guard reading `-14 against an
+> expected -7` as an incomplete fill is what makes the merge survivable, and it is
+> why `flip_g_live.sh` demotes `bl` before promoting G.
+
 > ⚠️ **Corrected 2026-11-02 — the leg-sequencing explanation this section gave is
 > NOT supported, and the fix it implied would not have worked.** Measured from
 > `close_leg_executions` on the LIVE seat (31 filled close legs), against the quoted
@@ -389,6 +429,14 @@ Delays entry up to `calm_entry_max_delay_min` (default 5 min) when SPX moved mor
   ⚠️ **F and G have it FALSE and DO trade announcement days** — including G, the undefined-risk naked
   strangle. See `docs/NEXT_STEPS.md` §A-bis-2.
 - **FOMC T+1 Blackout:** ENABLED (`fomc_t1_skip_enabled: true`) — skip all entries the day after a FOMC announcement.
+  > ℹ️ **The whipsaw filter runs BEFORE this gate** (`strategy.py` ~8726 vs ~8744),
+  > so on a day that is both whipsawy and an FOMC T+1 the recorded reason is
+  > `WHIPSAW_SKIP` and the blackout never evaluates. **The decision and the P&L are
+  > identical** — the entry is skipped either way; only `skipped_entries.reason` and
+  > the safety-event label differ, on ~8 days a year. Deliberately **not** reordered:
+  > `strategy.py` is ECONOMIC to `scripts/measurement_clock.py`, so a pure-attribution
+  > change would reset the strict clean-day streak that gates real money. **Check the
+  > DATE against `shared/event_calendar.py` before attributing any skip on a T+1.**
 
 > 🔴 **Every FOMC switch above depends on a HARDCODED DATE TABLE, and it had no data past
 > 2026-12-31 — silently (found + fixed 2026-12-07).** `shared/event_calendar.py` holds
@@ -1309,6 +1357,12 @@ SQLite populated live by HYDRA's `DataRecorder` + backfilled by HOMER. Current s
 > `cascade_gap_seconds` above a few hundred seconds as an overnight artefact, not a
 > cascade. It nearly supported a wrong conclusion during the exit-path slippage
 > investigation that same day.
+>
+> ⚠️ **`trade_stops.slippage_on_close` is not pure execution either** — its
+> `quoted_mid_at_stop` operand is the last monitor-loop snapshot, not a close-time
+> quote, and the mean differs **4.6×** between `early_close` and `stop_loss`. Split
+> by `exit_reason` and read the caveat under the Stop Anti-Spike Filter section
+> before quoting any figure from this column.
 | `daily_summaries` | EOD totals (SPX OHLC, VIX, P&L, entry/stop counts, contracts_per_entry, **`entries_failed`** v21) | 1 |
 
 > 🔴 **`entries_placed=0` did NOT mean the bot sat the day out — read `entries_failed` too
