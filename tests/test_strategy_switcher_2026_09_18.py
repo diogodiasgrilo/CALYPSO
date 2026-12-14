@@ -98,6 +98,19 @@ def test_subtitle_says_what_is_traded():
     assert not vague, f"subtitles that name neither an underlying nor a structure: {vague}"
 
 
+
+# The live seat's display_name IS its Telegram identity, so it must be PINNED,
+# not merely derived — a derived assertion would let a rename through silently.
+# But pinning one literal ("B") broke on every seat swap. Pin PER SEAT instead:
+# a rename of the current seat still fails, and a swap needs one deliberate
+# entry here rather than an edit to three assertions.
+_ALERT_IDENTITY = {
+    "bl": "B",                        # held the seat 2026-10-09 -> 2026-12-11
+    "b": "B-A",
+    "g": "Strangle (0DTE Naked)",     # holds the seat from 2026-12-11
+    "c": "C",
+}
+
 def test_display_name_is_untouched_on_the_live_seat():
     """display_name is the alert identity for the ONLY variant placing real
     orders. The navigation revamp must not have changed what Telegram says."""
@@ -108,8 +121,13 @@ def test_display_name_is_untouched_on_the_live_seat():
     # identity, not a dashboard label — it just applies to `bl` now.
     live = [k for k, m in STRATEGIES.items() if getattr(m, "status", "") == "live"]
     assert len(live) == 1, live
-    assert STRATEGIES[live[0]].display_name == "B", (
-        f"{live[0]}'s display_name changed — that is the live seat's alert "
+    seat = live[0]
+    assert seat in _ALERT_IDENTITY, (
+        f"{seat} holds the live seat but has no pinned alert identity — add it to "
+        "_ALERT_IDENTITY deliberately, having checked what Telegram will say"
+    )
+    assert STRATEGIES[seat].display_name == _ALERT_IDENTITY[seat], (
+        f"{seat}'s display_name changed — that is the live seat's alert "
         "identity, not just a dashboard label"
     )
 
@@ -267,9 +285,10 @@ def test_ui_name_is_separate_from_the_alert_identity():
     from shared.strategy_taxonomy import STRATEGIES
 
     live = [k for k, m in STRATEGIES.items() if getattr(m, "status", "") == "live"]
-    b = STRATEGIES[live[0]]
-    assert b.display_name == "B", "the live seat's alert identity moved"
-    assert b.ui_name == "Brandon Late"
+    seat = live[0]
+    b = STRATEGIES[seat]
+    assert b.display_name == _ALERT_IDENTITY[seat], "the live seat's alert identity moved"
+    assert b.ui_name, "the live seat has no ui_name — the dashboard would show the alert identity"
     assert b.ui_name != b.display_name, (
         "ui_name and display_name have been collapsed — a label edit now "
         "changes what the live seat sends to Telegram"

@@ -148,6 +148,22 @@ class TestApiGuard:
 # ---------------------------------------------------------------------------
 
 
+def _declared_live_seat() -> str:
+    """The taxonomy's declared PAPER live seat.
+
+    DERIVED, not hardcoded. These assertions were literal — "c" until
+    2026-09-18, then "bl" until 2026-12-11 — and each time the seat moved the
+    literal silently described the previous world until someone noticed. The
+    surrounding comments already said the point was to assert "the
+    taxonomy-declared fallback"; now the test actually does.
+    """
+    from shared.strategy_taxonomy import PAPER, STRATEGIES
+    live = [m.id for m in STRATEGIES.values()
+            if m.account_kind == PAPER and m.status == "live"]
+    assert len(live) == 1, f"expected exactly one declared paper live seat, got {live}"
+    return live[0]
+
+
 class TestMeta:
     def test_two_groups_and_strategies_incl_e(self, client):
         r = client.get("/api/strategies/meta")
@@ -157,7 +173,7 @@ class TestMeta:
         # environment, so this asserts the FALLBACK — and the old frozen "c" had been
         # describing the pre-2026-07-24 world for two months. B has held the live seat
         # since that swap; the taxonomy-declared fallback now says so.
-        assert body["primary_id"] == "bl"
+        assert body["primary_id"] == _declared_live_seat()
 
         group_ids = {g["id"] for g in body["groups"]}
         # long_gamma_0dte added 2026-09-23 with variant H (0DTE long strangle). It is
@@ -199,7 +215,11 @@ class TestMeta:
         assert g["data_kind"] == "ic_state"  # reuses the existing reader — same entry shape as A/B/C/F
         assert g["family"] == "strangle"
         assert g["pnl_shape"] == "credit"
-        assert g["is_primary"] is False
+        # DERIVED 2026-12-11: G took the live paper seat, so is_primary became
+        # True here. Asserted against the taxonomy rather than flipped to a new
+        # literal — a hardcoded True would be just as stale after the next swap
+        # as the hardcoded False was after this one.
+        assert g["is_primary"] is (_declared_live_seat() == "g")
         # Solo, non-comparable group → no comparison capability.
         assert g["capabilities"]["comparison"] is False
         # CORRECTED 2026-09-17 (defect D11). These two used to assert False,
@@ -233,9 +253,17 @@ class TestMeta:
         assert c["is_primary"] is False
         assert c["capabilities"]["history"] is True
 
-        b = next(s for s in body["strategies"] if s["id"] == "bl")
-        assert b["is_primary"] is True, "the live seat (bl, shown as B) must be primary"
-        assert b["account_kind"] == "paper"
+        # EXACTLY ONE strategy may be primary, and it must be the declared seat.
+        # This used to assert `bl is_primary is True` literally; the swap to G on
+        # 2026-12-11 made that false. Asserting the INVARIANT instead catches
+        # both the old defect (a stale variant marked primary) and the one a
+        # literal cannot: two primaries at once.
+        seat = _declared_live_seat()
+        primaries = [x["id"] for x in body["strategies"] if x["is_primary"]]
+        assert primaries == [seat], (
+            f"expected exactly one primary, the declared seat {seat!r}; got {primaries}")
+        bl = next(x for x in body["strategies"] if x["id"] == "bl")
+        assert bl["account_kind"] == "paper"
 
     def test_no_filesystem_paths_leaked(self, client):
         # The whole /meta payload must NOT contain any path-ish string.
@@ -433,16 +461,16 @@ def test_primary_id_falls_back_when_ambiguous(tmp_path, monkeypatch):
 
     # both dry -> declared seat
     _write_cfg(b, True); _write_cfg(c, True)
-    assert S._primary_id() == "bl"
+    assert S._primary_id() == _declared_live_seat()
 
     # both live (should never happen, but must not pick arbitrarily) -> declared seat
     _write_cfg(b, False); _write_cfg(c, False)
-    assert S._primary_id() == "bl"
+    assert S._primary_id() == _declared_live_seat()
 
     # unreadable configs -> declared seat (never raises)
     monkeypatch.setattr(settings, "variant_b_config_file", tmp_path / "nope_b.json", raising=False)
     monkeypatch.setattr(settings, "variant_c_config_file", tmp_path / "nope_c.json", raising=False)
-    assert S._primary_id() == "bl"
+    assert S._primary_id() == _declared_live_seat()
 
 
 # ---------------------------------------------------------------------------

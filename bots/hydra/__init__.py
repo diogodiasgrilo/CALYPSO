@@ -9,6 +9,105 @@ Account: paper only on this branch. Saxo Bank has been removed end-to-end
 — see Version History 2.0.0-rc.1 and `docs/migration/HYDRA_STANDALONE_REWRITE_PLAN.md`.
 
 
+### 2026-12-13 — TWO MEASUREMENTS, NO CODE CHANGE. Both are recorded here
+### because the next reader will otherwise re-derive them from a wrong baseline,
+### which is exactly what happened to me on the first pass.
+###
+### 1. **`slippage_on_close` is NOT an execution metric — `quoted_mid_at_stop`
+###    is a STALE snapshot.** `_record_stop` takes it from
+###    `entry.call_spread_value` / `entry.put_spread_value`, which the monitor
+###    loop refreshes on its own cadence — so at an MKT-047 EOD flatten the
+###    "quoted mid" can be MINUTES old and the column silently blends execution
+###    quality with market movement since that sample.
+###
+###    Measured on the live seat 2026-12-11, whose three `early_close` events
+###    are `bl`'s **worst three of 47**: `quoted_mid_at_stop` read **297.50**
+###    for E#1/E#2, captured at **15:46:40** — four minutes before the flatten.
+###    The live book at 15:49:48 was short put 0.95/1.00, long put 0.40/0.45,
+###    i.e. a cross-the-spread cost of **$0.60/share = $420**, not $297.50.
+###    Against the ACTUAL touch rather than the stale mid:
+###
+###      E#1  paid $0.65/sh vs $0.60 touch  ->   +$35   (normal)
+###      E#2  paid $0.94/sh vs $0.60 touch  ->  +$238
+###      E#3  paid ~$0.94/sh vs $0.35 touch ->  +$413
+###
+###    So ~$650 of the $732.50 recorded sits in two events and E#1 was fine,
+###    where the raw column spreads the cost evenly across all three.
+###
+###    🔑 **The execution itself was good**: 5 of 6 legs filled AT OR BETTER
+###    than our own marketable limit (1.20->1.10, 0.40->0.45, 0.70->0.71,
+###    1.00->0.95, 1.50->1.34, 0.40->0.40). A reader who takes
+###    `slippage_on_close` at face value concludes the opposite.
+###
+###    ⚠️ **This also caveats every cross-variant fill comparison**, including
+###    the 2026-12-12 G-vs-`bl` one (G simulated +$8.34/contract against `bl`
+###    real +$9.31, B-A +$12.98). Both sides of that use this column, so the
+###    comparison stands — but neither figure is purely execution.
+###
+###    ⚠️ **And it corrects a benchmark I quoted wrong**: Friday was first
+###    measured against **$65.19**, which is `bl`'s BLENDED all-exits mean. Split
+###    by `exit_reason` the right baseline is **`early_close` n=47, mean
+###    +$44.57, median +$35.00** (`stop_loss` n=7, mean +$203.57) — so Friday
+###    was **5.5x** its own exit class, not the 4x first reported, and above
+###    even bl's stop-loss mean. **Always split exit_reason before quoting a
+###    close-cost average**; the two populations differ by 4.6x.
+###
+###    NOT fixed. Sampling the book at close time is the correct fix, but it
+###    lands in a money-path file (resetting the strict clean-day streak that
+###    gates real money) for a reporting-only column. Bundle it; do not spend
+###    the clock on it alone.
+###
+### 2. **Same-strike merges are ROUTINE, and the "we moved our own market"
+###    story does NOT generalise.** E#1 and E#2 held the identical 7060/7050
+###    put spread on 2026-12-11, so IBKR merged them at `(conid, side)` — the
+###    log shows `short_put (conid 943284162) sits at -14 against an expected
+###    -7` — and the A2 guard correctly read it as an incomplete fill rather
+###    than an over-fill to correct. E#2 then paid **$1.65 for the contract E#1
+###    had just bought at $1.10, 31 seconds earlier**, which looks like our own
+###    14-lot footprint in a thin 0DTE option.
+###
+###    Tested across `bl`'s whole history and **unsupported**:
+###      - shared short strikes on **11 of 18 multi-entry days (61%)**
+###      - of the 6 groups where both sides closed: first close
+###        **$36.67/contract**, later close **$41.19/contract**
+###      - direction **FLIPS in 3 of 6** (10-14, 11-12, 12-08 got CHEAPER)
+###    n=6 with mixed sign is not a mechanism. 2026-12-11 is the largest
+###    instance, not evidence of a pattern — do not cite it as one.
+###
+###    🔑 The 61% self-collision rate is the useful number, and it is operator
+###    context for the G promotion: CLAUDE.md records G and `bl` choosing the
+###    same short strike on **42% of shared sessions**, and this says `bl`
+###    collides with ITSELF more often than that. The merge hazard is ordinary,
+###    the A2 guard is what makes it survivable, and `flip_g_live.sh` demoting
+###    `bl` BEFORE promoting G is the right ordering.
+###
+###    Also measured and benign: E#3 was first SKIPPED by MKT-047 ("every alive
+###    short >= 20pt OTM") and then caught by `MKT-047-RECHECK` drifting back
+###    inside the cushion 13 minutes later. Its short put partial-filled 1 of 7
+###    at $0.95 and the residue was cancelled and re-sent with the limit raised
+###    **$1.00 -> $1.50**, filling at $1.34 (~$234 on 6 contracts). The RECHECK
+###    is a safety feature working; its cost is buying later and worse than the
+###    primary flatten would have. One observation — NOT a basis for tuning the
+###    retry escalation, which the 2026-09-27 config freeze exists to prevent.
+###
+###    🔑 **The flatten was correct risk management, not a leak.** SPX fell into
+###    the close to **7069** against short puts at **7060 and 7055** — 9 and 14
+###    points OTM, minutes from cash settlement, $7,000 max loss per entry. The
+###    heartbeat read "Put: 89% cushion" throughout, which is a misleading risk
+###    readout at that distance.
+###
+### 3. **Skip-reason attribution: the whipsaw filter runs BEFORE the FOMC T+1
+###    gate** (`strategy.py` ~8726 vs ~8744), so on a day that is both whipsawy
+###    and an FOMC T+1 the recorded reason is `WHIPSAW_SKIP` and the blackout
+###    never evaluates. Neither the decision nor the P&L changes — the entry is
+###    skipped either way — only `skipped_entries.reason` and the safety-event
+###    label do. Affects roughly 8 days a year.
+###
+###    Deliberately NOT reordered: `strategy.py` is ECONOMIC to
+###    `scripts/measurement_clock.py`, so a pure-attribution reorder would reset
+###    the strict clean-day streak that gates real money. Read the DATE against
+###    `shared/event_calendar.py` before attributing any skip on a T+1.
+
 ### 2026-12-09 — ARGUS, the health monitor, was being KILLED mid-check on up to
 ### 11 ticks a day, and nothing anywhere reported it.
 ###
@@ -132,6 +231,156 @@ Account: paper only on this branch. Saxo Bank has been removed end-to-end
 ### `VMSTAT_FILE` is overridable for the same reason `CALYPSO_DIR` is: the rate
 ### arithmetic has a division and a reboot guard, and neither is testable with a
 ### literal path. Mutation-verified: 19 mutants, all caught.
+### 2026-12-08 (later) — `flip_g_live.sh --check`, and the rehearsal immediately
+### found a line of the flip script that bash was EXECUTING.
+###
+### 1. **`--check`: a read-only rehearsal of the flip.** Eight guards, and until
+###    now the only way to learn that one would abort was to run the real flip at
+###    22:45 on flip night. Two guards had already needed correcting for exactly
+###    that (Guard 2's RTH sequencing trap, Guard 6's missing taxonomy row), and
+###    both were found by reading rather than running. `--check` runs every guard
+###    read-only and returns BEFORE the first mutation; exit 0 = would proceed,
+###    exit 1 = would abort, and the summary names every blocker. It deliberately
+###    CONTINUES past a failing guard (the one behavioural difference from a real
+###    run) so one rehearsal names them all; all eight are read-only probes, so
+###    nothing downstream depends on an earlier one having passed.
+###
+### 2. 🔴 **An unknown argument used to fall through to a real flip.**
+###    `flip_g_live.sh --dry-run` — a flag that does not exist — was ignored, and
+###    the script armed an undefined-risk strategy anyway. Now exits 2.
+###
+### 3. 🔴 **Found BY RUNNING IT: a line of bare box-drawing characters that bash
+###    executes.** Inserting Guard 8 earlier the same day split the
+###    `# ── Config edit helper ────` banner across two lines, leaving the second
+###    without its `#`. `bash -n` accepts it (a stray command is valid syntax) and
+###    all 25 Guard-8 tests passed against it, because they PARSE the script. Only
+###    executing it produced `line 290: ────: command not found`. Harmless by luck
+###    — no `set -e`, and the characters are not a real command — but a line of the
+###    flip script was being executed rather than read, and it would have printed
+###    a confusing error into the one log an operator reads while arming naked
+###    shorts. This is the `source-grep tests are blind` lesson again, in a file
+###    written the same day as the lesson was re-recorded.
+###
+### 4. **Telegram poll noise: 33 WARNINGs a day that all meant "recovered".**
+###    `_consecutive_errors % ERROR_LOG_INTERVAL == 1` is true at 1, so the FIRST
+###    failure of every run always warned; the suppression only ever covered
+###    attempts 2..60 of a sustained outage. Measured on variant A 2026-12-08:
+###    **33 poll failures in one session, every single one of them "error #1"** —
+###    i.e. recovered on the next 5s poll. So the rate limiter had never
+###    suppressed anything, while the only population that actually occurs filled
+###    the log an operator greps for real faults. Now: a run shorter than
+###    `ERROR_WARN_AFTER` (3 ≈ 15s) is DEBUG, at/above it is a WARNING naming the
+###    consequence ("commands are not being received") and still rate-limited, a
+###    run that warned gets an explicit RECOVERED line, and the DEBUG-suppressed
+###    blips are disclosed as an hourly INFO aggregate — suppressed must not mean
+###    unexamined (the FEED_DELAYED/UNCHECKED rule). Variant A only; the poller
+###    keys on raw `HYDRA_VARIANT_ID`, not on `status`/`is_primary`, so the G
+###    promotion does not move it.
+###
+### 5. **A test's slice was anchored on prose.** `idx(t, "Guard 5")..idx(t,
+###    "Guard 6")` took FIRST matches, so a header sentence mentioning Guard 6 put
+###    that match above Guard 5 and silently collapsed the slice to "". The test
+###    then failed on "no ERR-handling branch found" — true for an empty string,
+###    and nothing to do with the guard it claimed to check. Now anchored on the
+###    `# ── Guard N` banner.
+###
+### MEASURED, NOT CHANGED (report, don't tune): the rate gate after `gf` started
+### runs at **73.7% of calls waiting, mean 234.7 ms** (was 72% / 195 ms with nine
+### processes). `portfolio:positions` is **36.6% of all calls (48,120)** — about
+### 24k per trading day, ~1.03/s across RTH against ~0.42/s if it were one read
+### per heartbeat, i.e. roughly 2.5 reads per heartbeat. A per-iteration memo
+### would be the obvious lever and is deliberately NOT being taken: position
+### reads lag a fill ~20s, and a stale pair of them is precisely what falsified
+### the guard premise in the 2026-10-19 A2 over-close incident. Not before a
+### naked-short promotion, and not without its own audit. Sampled over 448s after
+### the close the whole fleet made **2** IBKR calls, so there is no after-hours
+### leak — the load is entirely RTH.
+###
+### Tests: tests/test_flip_g_check_mode_2026_12_08.py (25, which EXECUTE the
+### script: --help, an unknown arg, and a full --check all terminate before
+### touching anything) + tests/test_telegram_poll_noise_2026_12_08.py (25, which
+### execute the real failure/success methods and include four controls that
+### reproduce the original predicate). Mutation-verified: 6 mutants on the flip
+### script (removing the --check gate, re-splitting the banner, a guard exiting
+### directly, an unknown arg falling through, the shim returning in a real run,
+### the shim hardcoding exit 0) and 7 on the poller — all 13 caught. Full suite
+### 7,129 passed, 17 skipped, 0 failed.
+
+
+### 2026-12-08 — variant G promoted to the live paper seat (effective 2026-12-11),
+### and the promotion found a SIXTH instance of the fleet-list defect plus a
+### settlement-timing hazard in the flip script itself.
+###
+### No trading behaviour changed in this commit. G is still dry-run until
+### `flip_g_live.sh` runs; this is the mechanism the flip needs in place.
+###
+### WHY G. Re-measured the whole fleet epoch-honoured on 2026-12-08: G is the
+### ONLY variant with a positive lifetime P&L (+$3,922.55 / 73 days / t = 1.04)
+### and the only one whose record survives leave-one-month-out (t stays +0.57 to
+### +1.26 dropping ANY month — B's old positive record flipped sign dropping
+### October). It is also the only variant that could be RESOLVED inside a year:
+### ~250 traded days to |t| = 2, against ~950 for `bl` and ~10,700 for `b`.
+### t = 1.04 is NOT proof of an edge; G holds the seat because it is the one
+### strategy that can be FOUND OUT, not because it is proven.
+###
+### 1. `shared/strategy_taxonomy.py`: g -> "live", bl -> "dry_run_shadow".
+###    Deployable AHEAD of the flip, and that is verified rather than asserted:
+###    `live_seat_id()` resolves from the CONFIGS (`_dry_run_false_ids`) and only
+###    TIE-BREAKS on this field, so the seat does not move until `dry_run` flips.
+###    A test now pins that ordering, because the safety case rests on it.
+###
+### 2. 🔴 The fleet-wide EMERGENCY STOP in RUNBOOKS.md named
+###    `hydra_variant_bl hydra_variant_bm` — it would have stopped a shadow and
+###    left a NAKED, UNDEFINED-RISK seat trading. SIXTH recurrence of "a fleet
+###    list written against the variants that existed when the line was authored"
+###    (after `systemctl stop hydra` 09-19, the GCS backup `ab63407`, the gating
+###    audit 11-16, eight runbook stop commands 11-22, and ARGUS 12-07) — and the
+###    FIRST one caught by a test instead of a human: swapping the taxonomy made
+###    `test_runbook_names_the_live_seat_2026_11_22.py` fail on all nine stop
+###    commands in the file. That test derives the seat from the taxonomy, so the
+###    next swap breaks the build until the docs follow.
+###
+### 3. 🔴 Guard 8 added to `flip_g_live.sh` — SETTLEMENT, not just flatness.
+###    Guard 7 proved the account was FLAT, which on a 0DTE fleet is true from
+###    ~16:00 ET when positions expire. Settlement books 21:45-22:37 ET, and the
+###    script RESTARTS both `bl` and G — the exact stale-SPX restart that once
+###    booked a phantom -$6,036.92. So a 16:30 run passed all seven guards green
+###    and walked into it; the only control was a sentence in the script header
+###    saying "run after settlement". Guard 8 requires a `daily_summaries` row
+###    for today ET per restarted variant (written at settlement, and written
+###    even on a zero-entry day, so "no row" means "not settled", never "quiet
+###    day"). `SETTLE_IDS` is pinned by parsing the script's own
+###    `systemctl restart hydra_variant_*` lines, so adding a restart without
+###    extending the list fails the suite.
+###
+### 4. A SEQUENCING defect in RB-11 that would have aborted the flip: it said
+###    "after the close + settlement" and THEN ran the paper smoke, but
+###    `broker_paper_smoke.py --place` is RTH-only — outside regular hours it
+###    exits 75 and writes NO PASS sentinel, which Guard 2 requires. Smoke during
+###    RTH, flip after settlement, same ET day (the sentinel is ET-dated).
+###
+### 5. Tests that pinned the seat's IDENTITY rather than the invariant were
+###    rewritten to derive it (dashboard `primary_id`, `_primary_id()`,
+###    `is_primary`, the taxonomy live-seat lists). Each had already been edited
+###    once per swap — "c" until 09-18, "bl" until today — which is how a test
+###    stops being read and starts being updated. Where a literal was load-
+###    bearing it was kept and scoped: the live seat's `display_name` IS its
+###    Telegram identity, so it is pinned PER SEAT in `_ALERT_IDENTITY` — a
+###    rename of the current seat still fails, but a swap needs one deliberate
+###    entry instead of three edits. ⚠️ G's alert identity is
+###    "Strangle (0DTE Naked)", not "HYDRA_*": Telegram wording changes at the flip.
+###
+### 6. 🔴 NOT done here, deliberately, and it is MANDATORY straight after the
+###    flip: the tracked `config_variant_bl.json` ships `dry_run: false,
+###    alerts: true`. The flip edits the VM copy, not the repo, and
+###    skip-worktree does NOT stop a fast-forward pull overwriting it — so a
+###    later pull would resurrect `bl` as a SECOND live seat, which is precisely
+###    the 42%-strike-collision failure the swap ordering exists to prevent.
+###    It cannot be done BEFORE the flip either: refreshing G's sample would arm
+###    G on disk at pull time, and any `Restart=always` restart before the flip
+###    would then put naked shorts on the wire while `bl` was still live. Safe
+###    direction is sample-disarmed before, sample-truthful after. RB-11 STEP 3
+###    carries the procedure, including the test that catches it being forgotten.
 
 
 ### 2026-12-08 — the daily-summary skip line named a cause that was

@@ -22,11 +22,23 @@
 > `systemctl stop hydra` (09-19), the GCS DB backup (`ab63407`), and the nightly gating audit
 > (2026-11-16). When the seat moves, grep every doc for the OLD unit name.
 >
+> 🔴 **And it said `hydra_variant_bl` until 2026-12-11 — the SIXTH recurrence, caught this time
+> by a test rather than by a human reading the file.** The seat moved to **`g`** on 2026-12-11
+> (RB-11). `hydra_variant_bl` is now the dry-run control, so the old command would have stopped
+> a shadow and left a **naked, undefined-risk** seat trading — the worst version of this defect
+> yet, because `g` has no protective wing behind its stop. It was found when
+> `shared/strategy_taxonomy.py` swapped the declared seat and
+> `tests/test_runbook_names_the_live_seat_2026_11_22.py` failed on **every** stop command in
+> this file. **That is now the maintained path: the test derives the live seat from the taxonomy,
+> so the next seat move breaks the build until these commands follow.** Do not re-hardcode a
+> seat name anywhere the test cannot see it.
+>
 > ```bash
 > # Stop ALL trading, paper and real money, right now:
-> gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra_variant_bl hydra_variant_bm"
+> gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra_variant_g hydra_variant_bm"
 > # hydra_variant_bm may not exist yet — systemctl will say so and stop the rest. That is fine.
-> # The dry-run variants (hydra, b, c, d, e, f, g, h) can be left running; they cannot place an order.
+> # The dry-run variants (hydra, bl, b, c, d, e, f, gf, h) can be left running; they cannot
+> # place an order. NOTE bl is in that list now and g is NOT — reversed on 2026-12-11.
 > ```
 >
 > Confirm it worked by the account, not by the unit state — `systemctl` says the process is gone,
@@ -204,7 +216,7 @@ File as P0. (Repeated **410 Gone** during a weekend maintenance window is NOT th
    # (see STEP 0). NOTE: hydra_variant_b is `B-A`, a DRY-RUN control since the seat moved —
    # stopping it halts nothing. This said hydra_variant_b until 2026-11-22.
    # If this runbook concerns one specific variant, substitute that unit instead.
-   gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra_variant_bl"
+   gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra_variant_g"
    ```
 2. Run the auth flow manually to surface the real error:
    ```bash
@@ -287,7 +299,7 @@ Possibilities (in descending likelihood):
    # (see STEP 0). NOTE: hydra_variant_b is `B-A`, a DRY-RUN control since the seat moved —
    # stopping it halts nothing. This said hydra_variant_b until 2026-11-22.
    # If this runbook concerns one specific variant, substitute that unit instead.
-   gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra_variant_bl"
+   gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra_variant_g"
    ```
 2. **Verify no working orders** before any force_reset (orders left in the book would be reactivated on bot restart):
    ```bash
@@ -370,7 +382,7 @@ IBKR's snapshot endpoint is having issues. SPX/VIX/options all affected.
    # (see STEP 0). NOTE: hydra_variant_b is `B-A`, a DRY-RUN control since the seat moved —
    # stopping it halts nothing. This said hydra_variant_b until 2026-11-22.
    # If this runbook concerns one specific variant, substitute that unit instead.
-   gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra_variant_bl"
+   gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra_variant_g"
    ```
 3. Wait for IBKR to recover (status page green) + Step-2 probe shows `6509='R'` again.
 4. Restart:
@@ -442,7 +454,7 @@ Each new IBKR Web API session "wins" — older sessions get evicted (Last-In-Win
    # (see STEP 0). NOTE: hydra_variant_b is `B-A`, a DRY-RUN control since the seat moved —
    # stopping it halts nothing. This said hydra_variant_b until 2026-11-22.
    # If this runbook concerns one specific variant, substitute that unit instead.
-   gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra_variant_bl"
+   gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra_variant_g"
    ```
 2. **Sign out the other client.** For the IBKR portal: top-right name → Sign Out.
 3. **Kill any orphan probe / `IBClient` Python processes:**
@@ -553,7 +565,7 @@ If `journalctl` shows `json.decoder.JSONDecodeError` on `hydra_state.json` load:
    # (see STEP 0). NOTE: hydra_variant_b is `B-A`, a DRY-RUN control since the seat moved —
    # stopping it halts nothing. This said hydra_variant_b until 2026-11-22.
    # If this runbook concerns one specific variant, substitute that unit instead.
-   gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra_variant_bl"
+   gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra_variant_g"
    ```
 2. **List available state-file snapshots** (Polish Item 5):
    ```bash
@@ -642,10 +654,11 @@ Expected: the conid mentioned in the alert is NOT in the position list (position
 
 ```bash
 # `hydra` is variant A, a DRY-RUN shadow — stopping it halts no trading.
-# Stop what actually trades: hydra_variant_bl (the live seat since 2026-10-09), plus
-# hydra_variant_bm once real money runs (see STEP 0). hydra_variant_b is the DRY-RUN
-# control B-A and halts nothing. (Said hydra_variant_b until 2026-11-22.)
-gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra_variant_bl"
+# Stop what actually trades: hydra_variant_g (the live seat since 2026-12-11), plus
+# hydra_variant_bm once real money runs (see STEP 0). hydra_variant_bl and
+# hydra_variant_b are DRY-RUN controls and halt nothing. (Said hydra_variant_b
+# until 2026-11-22 and hydra_variant_bl until 2026-12-11.)
+gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra_variant_g"
 ```
 
 **Manually close the naked short via the IBKR portal** (NOT via a script — at this point we don't know what's wrong with the bot's close path):
@@ -774,7 +787,7 @@ row counts are non-zero and close to live; `ensure_schema()` returns `True`; bot
 2. **Stop the affected unit** (the LIVE variant, not `hydra`, unless A is the one broken —
    the live seat is **`bl`** since 2026-10-09; this said `hydra_variant_b` until 2026-11-22):
    ```bash
-   gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra_variant_bl"
+   gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra_variant_g"
    ```
 3. **Snapshot what you are about to overwrite** — you may need it if the backup is worse:
    ```bash
@@ -1031,7 +1044,7 @@ variant has **no protective wings and no loss cap**, so three things are differe
 3. **Stopping the unit does not make G safe.** G's open positions are naked. "Let it expire" is a
    bounded choice for an IC and is not one here — **flatten explicitly** through the broker.
 
-### Preconditions (`flip_g_live.sh` hard-gates on all seven, all failing closed)
+### Preconditions (`flip_g_live.sh` hard-gates on all eight, all failing closed)
 1. **Broker session healthy now** — `curl -s http://127.0.0.1:8788/health` shows `"connected": true`.
 2. **A fresh same-ET-day paper-smoke PASS** at `/opt/calypso/data/smoke/last_pass.txt`.
 3. **The two-key arming gate is deployed** — `_assert_live_arming_allowed` present in
@@ -1046,12 +1059,40 @@ variant has **no protective wings and no loss cap**, so three things are differe
 7. **The shared paper account is FLAT.** This is the one that matters most: G and `bl` picked the
    **same short strike on 42% of shared sessions** (both P 7175 on 2026-12-07), and IBKR merges at
    `(conid, side)` while `bl` reconciles on `(conid, quantity)`.
+8. **Both restarted variants have SETTLED today** (added 2026-12-08). Guard 7 proves the account is
+   **flat**, which on a 0DTE fleet is true from ~16:00 ET the moment positions expire. Settlement —
+   which resolves expiries against the true settlement price and writes the day's books — runs
+   **21:45–22:37 ET**. Restarting in that gap is the known stale-SPX bug that once booked a phantom
+   **−$6,036.92**, and this script restarts **both** `bl` and G. So before Guard 8 a 16:30 run passed
+   every check green and walked straight into it. The signal is the variant's own `daily_summaries`
+   row for today ET — written at settlement, and written even on a zero-entry day, so "no row" means
+   "not settled", never "quiet day". Pinned by
+   `tests/test_flip_g_settlement_guard_2026_12_08.py`, which parses this script's own
+   `systemctl restart hydra_variant_*` lines, so **adding a restart without extending `SETTLE_IDS`
+   fails the suite.**
 
 ### Procedure
 
+> 🔴 **ORDER MATTERS, and the obvious order does not work (corrected 2026-12-08).** This procedure
+> used to read "0. After the close + settlement" and then run the smoke at step 1 — but
+> `broker_paper_smoke.py --place` is **RTH-only**: outside regular hours it exits 75
+> `SKIPPED: market closed` and **writes no PASS sentinel**, so Guard 2 then aborts the flip. The
+> smoke must run **during RTH**, and the flip **after settlement on the same ET day**. The sentinel
+> is ET-dated, so a 15:00 ET smoke satisfies a 22:45 ET flip.
+>
+> Timeline for a single flip day:
+>
+> | when (ET) | step |
+> |---|---|
+> | any time before | 0 — deploy the code (gate, halt criteria, taxonomy swap) |
+> | **~15:00, market OPEN** | 1 — `broker-paper-smoke` (writes the dated PASS sentinel) |
+> | ~16:00 | positions expire — account goes flat, but **not yet settled** |
+> | **~22:45, after settlement** | 2 — `flip_g_live.sh` (Guard 8 enforces this) |
+> | immediately after | 3 — refresh the tracked config samples (see below) |
+
 ```bash
-# 0. After the close + after-hours settlement, on a non-FOMC/non-T+1 day.
-#    Deploy first: the gate, G_HALT_CRITERIA.md, and the taxonomy status swap.
+# 0. ANY TIME BEFORE THE FLIP DAY (this is code, not config).
+#    Deploy: the gate, G_HALT_CRITERIA.md, and the taxonomy status swap.
 #
 #    The taxonomy swap is a two-line edit in shared/strategy_taxonomy.py,
 #    committed and pulled like any code change (Guard 6 verifies it):
@@ -1063,18 +1104,83 @@ variant has **no protective wings and no loss cap**, so three things are differe
 #    strategy declares status="live", so a half-done swap fails the suite.
 gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot   --command="sudo -u calypso bash -c 'cd /opt/calypso && git pull && find bots shared -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null; echo Cache cleared'"
 
-# 1. Fresh smoke TODAY (ET)
-gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot   --command="sudo systemctl start broker-paper-smoke"
+# 0a. REHEARSE THE GUARDS (new 2026-12-08). Read-only: evaluates all eight
+#     guards and returns BEFORE the first mutation, naming every blocker in one
+#     pass rather than one per flip-night. Run it the DAY BEFORE and again right
+#     before the real flip.
+#       exit 0 = every guard clear   exit 1 = would abort (summary names which)
+#     ⚠️ Guard 2 requires a paper-smoke PASS dated TODAY ET, so a rehearsal on
+#     any day without one will correctly report Guard 2 as blocking. That is the
+#     expected Thursday result, not a defect — read the OTHER seven.
+sudo /opt/calypso/scripts/flip_g_live.sh --check
 
-# 2. Run the swap
+# 0b. DEPLOY THE FRONTEND. `git pull` does NOT update what the browser is
+#     served — the dashboard UI is a BUILT artifact in
+#     dashboard/frontend/dist/, and `flip_g_live.sh` STEP 4 restarts only the
+#     BACKEND. Without this, G's own homepage still renders its naked shorts
+#     as "7280/0" (a strike of zero) after the flip, because the fix is in JSX.
+#     Zero risk, read-only, so do it BEFORE the flip rather than after.
+#     ⚠️ Copy in FIRST, then prune — `cp -r` over dist/ only ADDS, which is how
+#     a 1,054,800-byte orphan chunk from 2026-10-21 was still being served
+#     (CLAUDE.md § front-end performance budget).
+cd dashboard/frontend && npm run build && node scripts/check-bundle-budget.mjs
+gcloud compute scp --recurse dist/ calypso-bot:/tmp/dash-dist --zone=us-east1-b --project=calypso-trading-bot
+gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot   --command="sudo cp -r /tmp/dash-dist/* /opt/calypso/dashboard/frontend/dist/ && sudo chown -R calypso:calypso /opt/calypso/dashboard/frontend/dist/ && rm -rf /tmp/dash-dist"
+
+# 1. Fresh smoke TODAY (ET) — MUST be during RTH, or it writes no sentinel.
+gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot   --command="sudo systemctl start broker-paper-smoke"
+#    Confirm the sentinel is TODAY's before going further:
+gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot   --command="cat /opt/calypso/data/smoke/last_pass.txt; TZ=America/New_York date +%F"
+
+# 2. Run the swap — AFTER settlement (Guard 8 refuses before it).
 gcloud compute ssh calypso-bot --zone=us-east1-b --project=calypso-trading-bot   --command="sudo bash /opt/calypso/scripts/flip_g_live.sh"
 ```
+
+### STEP 3 — refresh the tracked config samples (MANDATORY, straight after the flip)
+
+🔴 **Skipping this leaves a loaded gun: a later `git pull` can resurrect `bl` as a SECOND live
+seat.** `bots/hydra/config/config_variant_bl.json` is **tracked in git** and ships
+`dry_run: false, alerts.enabled: true`. The flip script edits the **VM** copy, not the repo, and
+`skip-worktree` does **not** stop a fast-forward pull from overwriting the file in place —
+empirically verified, see CLAUDE.md § Config Files. Two live seats on the one paper account is
+exactly the 42%-strike-collision failure this whole procedure is ordered to avoid.
+
+**Why it cannot be done BEFORE the flip:** refreshing G's sample to `dry_run: false` + the ack would
+arm G on disk at pull time, so any restart of `hydra_variant_g` (`Restart=always`) between the pull
+and the flip would put naked shorts on the wire **while `bl` is still live**. The safe direction is
+sample-disarmed before, sample-truthful after.
+
+In the same commit, make these derive rather than re-hardcoding a new seat:
+- `config_variant_g.json` → `dry_run: false`, `alerts.enabled: true`, the ack sentinel
+- `config_variant_bl.json` → `dry_run: true`, `alerts.enabled: false`
+- `tests/test_variant_bl_live_seat_2026_10_09.py::test_only_one_config_has_dry_run_false` — assert
+  the one sample with `dry_run: false` **is the taxonomy's declared seat**, not a literal. That
+  assertion is the control that catches this step being FORGOTTEN; without it, nothing fails.
+- CLAUDE.md — the live-seat references throughout (it was left truthful until the flip on purpose).
 
 The script then: demotes `bl` (dry_run true, alerts off) **and restarts it first**; writes G's ack and
 `fomc_announcement_skip:true` **before** `dry_run:false`; restarts G and **auto-rolls-back if the unit
 does not come up**; repoints `agents_config.json` `read_db` → `data/variant_g/backtesting.db` (the one
 manual step every seat swap has needed — the agents do **not** follow `live_seat_id()`); restarts the
 dashboard; verifies and sends a CRITICAL Telegram.
+
+### Expected UI behaviour after the flip (not defects)
+
+- **No "Compare" tab contains the live seat.** G's group `undefined_risk_0dte` is
+  `comparable=False`, so the nav shows only `0DTE Iron Condor` (A/B/C/F) and
+  `Multi-day Calendar` (D/E) — neither holds G. That is correct and deliberate: nothing in
+  the fleet shares G's P&L shape, and `gf` is G's own code with one flag flipped, so a
+  G-vs-`gf` head-to-head would be comparing a strategy with itself. Same reasoning as
+  `/longstrangle` for H. The Header suppresses the strategy label on group tabs, so no page
+  claims G's identity over a cohort it is not in.
+- **Strikes render as `7280 (naked)`, not `7280/7285`.** G has no long wing —
+  `long_*_strike` is permanently 0. Four renderers share that wording (EntryCard, the
+  dashboard side-line, the History drill-down, the legacy comparison page), coupled by
+  `src/__tests__/nakedStrikeRendering.test.tsx`.
+- **Telegram now says `Strangle (0DTE Naked)`**, not `HYDRA_BL`. `display_name` is the live
+  seat's alert identity; it is pinned per seat in `_ALERT_IDENTITY`.
+- **Header badge reads `Strangle (0DTE Naked) · LIVE · 1 contract`** in the live (green)
+  colour rather than the dry-run amber.
 
 ### Verify
 ```bash

@@ -64,8 +64,59 @@ GUARD_PATTERNS = (
 def _renderers_on_disk() -> set[str]:
     out = set()
     for p in SRC.rglob("*.tsx"):
+        # __tests__ files mention the field in order to TEST a renderer; they
+        # are not renderers. Without this, adding a test for this very defect
+        # class made the inventory demand the test file be listed as a
+        # component and guarded (seen 2026-12-08).
+        if "__tests__" in p.parts:
+            continue
         if "short_call_strike" in p.read_text():
             out.add(str(p.relative_to(SRC)))
+    return out
+
+
+#: Renderers that draw a LONG (wing) strike. A different absence from the
+#: one-sided case above, and the distinction is the whole point: F's put_only
+#: entry has short_call_strike == 0 (a side that was not placed), while variant
+#: G — a naked strangle — has long_*_strike == 0 permanently, because the wing
+#: does not exist at all. Every renderer below had the ONE-SIDED guard and
+#: three of them still rendered G as "7280/0", so the existing inventory could
+#: not have caught it: it was asking about the other zero.
+WING_RENDERERS = {
+    "components/entries/EntryCard.tsx",
+    "components/dashboard/icEntryView.tsx",
+    "components/history/DayDetailEntries.tsx",
+    "pages/Comparison.tsx",
+}
+
+#: Any of these constitutes a guard against drawing a non-existent wing.
+WING_GUARD_PATTERNS = (
+    "long_call_strike > 0",
+    "long_put_strike > 0",
+    "longStrike > 0",
+)
+
+
+#: A short strike and a long strike joined by "/" ON ONE LINE — i.e. a spread
+#: being FORMATTED for display. Deliberately line-scoped: a file-wide check
+#: picked up IronCondorDashboard.tsx, which only NORMALIZES the field
+#: (`long_call_strike: n(e.long_call_strike)`) and renders nothing, so it would
+#: have been required to carry a guard it has no use for.
+_SPREAD_FORMAT_RE = re.compile(
+    r"(short_(?:call|put)_strike|shortStrike)[^\n]*?/[^\n]*?"
+    r"(long_(?:call|put)_strike|longStrike)"
+)
+
+
+def _wing_renderers_on_disk() -> set[str]:
+    out = set()
+    for p in SRC.rglob("*.tsx"):
+        if "__tests__" in p.parts:
+            continue
+        for line in p.read_text().splitlines():
+            if _SPREAD_FORMAT_RE.search(line):
+                out.add(str(p.relative_to(SRC)))
+                break
     return out
 
 
@@ -157,4 +208,81 @@ def test_entry_card_hooks_run_before_the_early_returns():
     assert first_hook < first_return, (
         "useAnimatedNumber is called after an early return again — React Hooks "
         "must run in the same order on every render."
+    )
+
+
+# ─────────────────────── the WINGLESS case (variant G) ──────────────────────
+
+def test_wing_renderer_inventory_is_complete():
+    """A NEW component that formats short/long as a spread must be listed here.
+
+    Added 2026-12-08, when variant G (a naked strangle, no wing) took the live
+    paper seat. Three of the four renderers below formatted `short/long`
+    unguarded and displayed G's real rows as "7280/0" — a strike of zero, which
+    reads as a spread down to nothing. One of the three was the live seat's own
+    HOMEPAGE (data_kind "ic_state" routes the primary through icEntryView).
+    """
+    on_disk = _wing_renderers_on_disk()
+    missing = on_disk - WING_RENDERERS
+    assert not missing, (
+        f"new spread-formatting renderer(s) not covered: {sorted(missing)} — add "
+        f"them to WING_RENDERERS and confirm they guard a long strike of 0."
+    )
+    gone = WING_RENDERERS - on_disk
+    assert not gone, (
+        f"WING_RENDERERS lists files that no longer format a spread: {sorted(gone)}"
+    )
+
+
+@pytest.mark.parametrize("rel", sorted(WING_RENDERERS))
+def test_every_wing_renderer_guards_the_absent_wing(rel):
+    src = (SRC / rel).read_text()
+    assert any(g in src for g in WING_GUARD_PATTERNS), (
+        f"{rel} formats short/long with no `long_* > 0` guard — variant G is a "
+        f"naked strangle whose long_*_strike is permanently 0.0, so it would "
+        f"render '7280/0': a spread down to a strike of zero."
+    )
+
+
+@pytest.mark.parametrize("rel", sorted(WING_RENDERERS))
+def test_every_wing_renderer_says_naked_in_the_same_words(rel):
+    """One wording across all of them.
+
+    Two of these can appear on the same screen (the dashboard side-line and the
+    entry cards). "naked" in one and an em dash in the other would be worse
+    than either alone, and nothing but a test couples the wording.
+
+    NOTE: this is a FILE-level inventory check, deliberately coarse. It cannot
+    tell that one of a renderer's two SIDES lost the wording while the other
+    kept it — verified by mutation on 2026-12-08, where replacing 1 of
+    DayDetailEntries' 2 occurrences left this green. Per-side coverage is
+    vitest's job and is real: dashboard/frontend/src/__tests__/
+    nakedStrikeRendering.test.tsx RENDERS the components and caught exactly
+    that revert. Do not strengthen this one into a renderer test; keep the
+    inventory here and the behaviour there.
+    """
+    src = (SRC / rel).read_text()
+    assert "(naked)" in src, (
+        f"{rel} does not use the shared '(naked)' wording for a wingless short"
+    )
+
+
+def test_the_two_inventories_ask_about_DIFFERENT_zeros():
+    """Guards the guards.
+
+    If someone collapses these two lists, the suite would appear to cover both
+    absences while actually checking one. They overlap but are not equal:
+    SPXChart/PositionHeatmap/SessionReplay/IronCondorDashboard draw strikes
+    without formatting a short/long pair, so they need the one-sided guard and
+    not the wing guard.
+    """
+    assert WING_RENDERERS != RENDERERS
+    assert WING_RENDERERS < RENDERERS, (
+        "every wing renderer should also be a strike renderer; if that stopped "
+        "being true, one of the two scans is wrong"
+    )
+    assert set(WING_GUARD_PATTERNS).isdisjoint(GUARD_PATTERNS), (
+        "the two guard-pattern sets share a pattern — a one-sided guard would "
+        "then satisfy the wing test, which is the confusion that let G render "
+        "'7280/0' in three renderers that all had the one-sided guard"
     )

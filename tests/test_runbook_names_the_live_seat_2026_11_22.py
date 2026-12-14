@@ -198,11 +198,26 @@ class TestTheEmergencyStopStopsWhatTrades:
         corpus cannot exercise has to be tested on the predicate.
         """
         seat_unit = f"hydra_variant_{_live_seat()}"
-        stale = "b" if _live_seat() != "b" else "c"
+        # Both ids must be NON-live, and DERIVED — the original hardcoded
+        # "variant G" as the scoped section and `b` as the stale rider, which
+        # silently stopped representing the defect on 2026-12-11 when `g` became
+        # the live seat: a stop naming the live seat is legitimately in scope, so
+        # the synthetic produced zero offenders and this control failed. Picking
+        # the ids from the taxonomy keeps it meaningful across any future swap.
+        others = [v for v in ("c", "b", "f", "d", "e", "h")
+                  if v != _live_seat()][:2]
+        assert len(others) == 2, f"need two non-live variants, got {others}"
+        scoped, stale = others
         mixed = (
-            "## RB-11 — Promote variant G (UNDEFINED RISK) to the live paper seat\n"
-            f"sudo systemctl stop hydra_variant_g hydra_variant_{stale}\n"
+            f"## RB-99 — Something specific to variant {scoped.upper()}\n"
+            f"sudo systemctl stop hydra_variant_{scoped} hydra_variant_{stale}\n"
         )
+        # Sanity: the heading really does scope the first unit, or this would
+        # pass for the wrong reason (nothing exempted, rather than `all` working).
+        assert _heading_scopes_unit(
+            f"## RB-99 — Something specific to variant {scoped.upper()}",
+            f"hydra_variant_{scoped}",
+        ), "the synthetic heading does not scope its own variant — control is void"
         assert self._retired_seat_offenders(mixed, seat_unit), (
             "a stop naming the section's variant AND an unrelated non-live variant "
             "was exempted — the exemption must require EVERY named variant to be "
