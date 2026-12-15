@@ -92,6 +92,67 @@ halted it on day one. G's triggers are dollar- and integrity-based instead.
   162–318s against a 54s stop warning time) — **G inherits this**, and it is live-seat-only, so no
   shadow can surface it.
 
+## DAY 1 — 2026-12-15 (Tue). The seat works. Net ≈ +$293. One integrity breach, found and closed.
+
+| | fill |
+|---|---|
+| E#1 10:46:18 short 7025C / 6895P | $2.35 + $5.20 = **$755 credit** |
+| E#1 put stopped 10:59:47 (trigger $670) | **$6.70** vs our $7.10 limit → −$150 |
+| E#2 11:16:55 short 7025C / 6895P | $1.40 + $3.20 = **$460 credit** |
+| E#2 call stopped 11:23:19 (trigger $240) | **$2.45** vs our $2.55 limit → −$105 |
+| survivors held to expiry | E#1 call +$235, E#2 put +$320 |
+
+0 errors, 0 restarts, 9 alerts (2 stop-loss, 1 position-mismatch, 6 routine snapshots), peak margin
+~1%, both legs reconciled −1/−1 against the broker at the close.
+
+🔑 **Both stops filled BETTER than our own marketable limit**, against **113/113 worse** in dry-run.
+The sim's stop pessimism is not being confirmed. **ENTRY fills remain unbenchmarked** and that is
+where the edge lives (~$38/entry on a ~$468 credit), so one day changes nothing there.
+
+⚠️ **The sign was decided inside sampling noise.** The short put expired worthless by **~0.3 points**
+(SPX last tick 6895.28 vs strike 6895; `bl`/`b`/`c` recorded 6895.90 / 6895.28 / 6897.14). One point
+is $100 on this contract. Do not read a profitable day 1 as validation.
+
+🔴 **GH7 breach — an untracked naked short for ~12 minutes.** E#2's put placed in two rungs; rung 1
+cancelled reading `0/1 filled` **had** filled, so the broker held −2 where G booked 1. **G's own
+POS-003 caught it and alerted HIGH at 11:32:12** — `QTY-LEDGER conid 953588952: -1 contract(s) beyond
+expected (-2 vs -1) at avg $3.2339 — est $323.39 of premium is OUTSIDE the booked record` — deriving
+the cost-basis proof independently (3.2339 matches 3.30+3.20, excludes 3.20+3.20). Closed by one
+operator BUY @ $1.85 (order `1760501605`), realising ≈ +$145 on a contract sold at $3.30; that P&L
+sits in no `trade_entries` row and lands in `unattributed_overlay_pnl`.
+
+**GH7 says "any unreconciled", so the condition fired and a halt was deliberately NOT taken:** the
+breach was closed, the remaining legs reconciled, and `systemctl stop hydra_variant_g` strips the
+stop monitor from open naked shorts without flattening them (`flip_g_rollback.sh` refuses while any
+position is open). Operator informed and not overridden. **If this recurs, the halt question is
+live** — two breaches in a week is a pattern, not an incident.
+
+🔴 **ORDER-010 recurred, and the monotonic-fill rule is BLIND to this variant.** Order `1760501598`
+reports `filledQuantity: 0.0, totalSize: 0.0, sizeAndFills: '0/0', Cancelled/Rejected` while carrying
+`avgPrice: '3.30'` — it never reports a non-zero count, so there is no high-water mark to clamp.
+**Reconciliation is the working detector for this class; the order record is not and cannot be** —
+any fix belongs in the former. ⚠️ **1 contract is not a structural defence**: this arrived via
+multi-RUNG pricing, not partial fills, contradicting §A-dec's earlier "structurally cannot" note
+about ORDER-010 escalation (the MONITOR_STARVED half of that claim still stands).
+
+⚠️ **The ~20s position-read lag is wrong — measured 2m40s** (fill placed 11:33:04, visible between
+11:35:17 and 11:35:42). Same staleness is why A2 read `+0` against an expected `−1`. Re-measure
+before relying on the 20s figure anywhere.
+
+✅ **First live firing of the `SETTLEMENT-SPX GUARD`** (16:30): rejected an after-hours read of
+$6,984.58, 1.30% above the recorded close, and used the recorded close — the guard built after the
+2026-10-14 `bl` phantom −$12,710. Both strikes were OTM either way, so nothing was at stake, but it
+fired correctly and unprompted.
+
+### Day 1 follow-ups
+- **Done 12-15:** the `$0`-max-loss display fix (PR #12) — the heartbeat printed
+  `Max Loss: $500 (stops) / $0 (no stops)` on an unbounded structure; now `UNBOUNDED`.
+- **Open:** variant **H** has the same `$0`, where the true answer is its **debit** (bounded). Not
+  built — `requires_protective_wings=False` is NOT a proxy for unbounded, so it needs its own
+  override, not a shared one.
+- **Open:** re-measure the position-read lag and correct every doc that quotes ~20s.
+- **Watch:** whether a second GH7 breach appears. One is an incident; two is a halt conversation.
+
 ---
 
 # §A-nov. WHERE WE ARE — 2026-12-07 (Mon). READ THIS BEFORE §A-oct.
