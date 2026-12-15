@@ -1,5 +1,5 @@
 [Unit]
-Description=HYDRA Variant BL (Brandon stack, grid 12:15-14:45 — LIVE paper seat since 2026-10-09; displayed as 'B')
+Description=HYDRA Variant BL (Brandon stack, grid 12:15-14:45; displayed as 'B') | DRY-RUN SHADOW since 2026-12-14 — held the LIVE paper seat 2026-10-09 → 2026-12-14, and its live-era record is the control the G seat is measured against. Places NO real orders while dry_run=true. Rollback to this seat: scripts/flip_g_rollback.sh.
 # OAuth 1.0a is gateway-free and headless — no IB Gateway, no token-keeper
 # service. network-online.target so the OAuth handshake to api.ibkr.com
 # has DNS+TLS available at startup. P7-audit / Polish A-X2: the previous
