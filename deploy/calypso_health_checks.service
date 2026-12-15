@@ -21,7 +21,27 @@ WorkingDirectory=/opt/calypso
 #    the commit.
 ExecStart=-/opt/calypso/.venv/bin/python -m scripts.measurement_clock
 
-# 2. Correctness LAST, and GATING: exits non-zero on any I1-I5 identity break,
+# 2. BENCHMARK, non-gating (`-`). Reports the live seat's recorded P&L beside
+#    the Cboe S&P 500 Iron Condor Index (CNDR) over the same calendar window.
+#    Added 2026-12-15, when CNDR was measured for the first time: 7.09%/yr over
+#    its BACKTESTED era (1986->2015) against 0.84%/yr over its 11.4 LIVE years
+#    and 0.28%/yr since 2010 — below cash, with a negative option leg. Until
+#    now a variant's record had no reference point at all, so "down $432 over
+#    55 days" could not be read as either bad execution or a structure that
+#    earns nothing. CNDR is the same structure priced at the MID with zero
+#    costs, so it is an UPPER BOUND and controls for regime in a way no
+#    dry-run shadow of our own can.
+#
+#    Deliberately non-gating and deliberately WITHOUT --capital: a benchmark
+#    must never fail the unit that decides when real money may start, and
+#    daily_summaries records no capital base, so the script refuses to combine
+#    a percentage with dollars rather than invent a denominator. It needs the
+#    network only to refresh a 14-day cache under data/benchmarks/ (inside the
+#    ReadWritePaths grant below) and degrades to STALE, then UNAVAILABLE —
+#    never to a silent 0%.
+ExecStart=-/opt/calypso/.venv/bin/python -m scripts.cndr_benchmark
+
+# 3. Correctness LAST, and GATING: exits non-zero on any I1-I5 identity break,
 #    so the unit shows in `systemctl --failed`, and --alert pushes it out,
 #    because a failed unit nobody runs `systemctl --failed` against is not a
 #    detection. Being last means its exit code is still the unit's exit code.

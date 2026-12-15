@@ -1,6 +1,6 @@
 # Strategy Candidates — New Strategy Backlog
 
-**Last Updated:** 2026-08-24
+**Last Updated:** 2026-12-15
 **Purpose:** Living backlog of candidate new strategies for HYDRA, scored for prioritization so we can pick what to build next. Add a new entry any time a new strategy gets researched — this doc is meant to grow.
 **Supersedes:** [`docs/THETA_PROFITS_STRATEGY_ANALYSIS.md`](THETA_PROFITS_STRATEGY_ANALYSIS.md) (2026-01-27) for prioritization purposes. That doc is kept for historical reference and its original source links, but it was written against the now-fully-deleted Saxo integration (`SaxoClient` doesn't exist anymore — everything is IBKR via `shared/ib_client.py`), before MEIC or Double Calendar were actually built, and its "code reuse %" figures were largely asserted rather than verified against the repo. Every score below was independently re-derived from the current `hydra-ibkr-standalone` codebase, not copied from that doc.
 
@@ -35,6 +35,149 @@
 > **0.326**, and the independent Monte Carlo of the BWB itself found "a very low
 > EV". Below ~50 trades/year no plausible edge resolves in useful time, which
 > rules out five candidates on structure alone.
+
+---
+
+# 🔴 READ FIRST — the verifiable-evidence pass (2026-12-15)
+
+Every candidate below is scored 1–3 on **Claim Credibility**, and all of them come
+from one retail ecosystem. On 2026-12-15 the question was inverted: instead of
+asking *"which creator next?"*, ask **"where does verifiable evidence exist at
+all?"** — meaning third-party-calculated, continuously published, fully-disclosed,
+auditable track records.
+
+There is essentially one answer: **Cboe's own benchmark indices.** Their daily
+history is public. It was pulled from Cboe's CDN and every figure below was
+computed from it directly — not taken from a blog, a vendor deck, or a creator.
+
+Reproduce any of it with `scripts/cndr_benchmark.py`.
+
+## The published version of A/B/C/G returns approximately nothing
+
+**CNDR** is the *Cboe S&P 500 Iron Condor Index*. Per
+[Cboe's own methodology](https://cdn.cboe.com/api/global/us_indices/governance/CNDR_Methodology.pdf)
+it sells a monthly SPX put at delta ≈ −0.20 and a call at ≈ +0.20, buys the
+≈ ±0.05 wings, rolls the third Friday, picks strikes before 11:00 ET, and holds
+one-month T-bills equal to **ten times the maximum possible loss**. Options are
+priced at the **bid-ask average with zero transaction costs**. Base 100 on
+1986-06-20; published live from **2015-08-03**.
+
+That is our structure, at a longer tenor, run as an idealised benchmark.
+
+| CNDR (computed from Cboe data, 10,195 rows) | period | CAGR | vol | max DD |
+|---|---|---|---|---|
+| **Backtested** (Cboe's own, disclosed) | 1986-06→2015-08 (29.1y) | **+7.09%** | 8.25% | −19.8% |
+| **Live, published in real time** | 2015-08→2026-12 (11.4y) | **+0.84%** | 7.41% | −19.5% |
+| Since 2010 | 16.9y | **+0.28%** | 7.28% | −19.7% |
+
+🔑 **Same rules, same index, same provider — 7.09% → 0.84%.** The only thing that
+changed in August 2015 is that Cboe began publishing it live instead of
+backfilling it. This is the cleanest available estimate of how much of a
+premium-selling backtest survives contact with reality, and it is free.
+
+It is worse than the headline: the index is ~90% T-bills by construction, so most
+of that 0.84% is carry. Over the same window cash paid roughly 2%/yr, which puts
+the **option leg itself negative**. Its two best live years, 2024 (+10.1%) and
+2026 (+5.5% YTD), are the high-rate years.
+
+## In the same data, the strategies that work keep their equity exposure
+
+Identical window (2015-08-03 → 2026-12-15), all computed from Cboe's files:
+
+| index | structure | CAGR | vol | max DD | return/vol |
+|---|---|---|---|---|---|
+| CLL | 95-110 collar | **+9.45%** | 12.09% | −17.2% | 0.78 |
+| BXMD | 30-delta buy-write | **+9.22%** | 15.29% | −32.3% | 0.60 |
+| PUT | cash-secured put-write, ATM monthly | +7.53% | 12.73% | −28.9% | 0.59 |
+| BXM | ATM buy-write | +6.66% | 13.12% | −30.3% | 0.51 |
+| WPUT | put-write, **WEEKLY** | +3.10% | 12.13% | −25.9% | 0.26 |
+| **CNDR** | **iron condor — ours** | **+0.84%** | 7.41% | −19.5% | **0.11** |
+| BFLY | iron butterfly | **−2.66%** | 11.64% | −42.4% | −0.23 |
+
+Two patterns, neither subtle:
+
+1. **Every strategy that earns anything retains equity beta. Both
+   market-neutral premium harvesters are at the bottom.** CNDR and BFLY are the
+   two that sell both sides and hedge direction away. Every CALYPSO variant is
+   market-neutral by construction, and every one is indistinguishable from zero.
+2. **Frequency hurt.** `WPUT` is `PUT`'s structure sold 52×/yr instead of 12×:
+   **3.10% against 7.53%**, at the same volatility. Our variants sell 2–7 times
+   *per day*.
+
+⚠️ **But none of them beat the market.** Over the same window the S&P 500 returned
+**+11.16% on price alone** (≈12.96% total return at an estimated 1.8% dividend
+yield), vol 18.0%. Only CLL edges it risk-adjusted (0.78 vs 0.72), marginally.
+So "the ones that work" means *less bad than ours*, not *better than buying the
+index*. An earlier draft of this section said otherwise and was wrong.
+
+## The nuance that stops this being "option selling doesn't work"
+
+The condor beat the S&P **in 10 of 10 down years**, live ones included:
+
+| | CNDR | S&P 500 (px) |
+|---|---|---|
+| 2008 | **−3.99%** | −38.49% |
+| 2002 | +0.11% | −23.37% |
+| 2022 | −1.08% | −19.44% |
+| 2000 | +20.82% | −9.85% |
+
+Over 39 years it won **18 of 39**. It beats the index when the index falls and
+loses when it rises — and 2015–2026 was one of the strongest bull runs on record.
+So the live-era underperformance is a statement about *that decade*, not proof
+the premium is absent.
+
+**What survives the nuance:** winning down years by losing less is not making
+money. The live record is still +0.84%/yr, below cash, with a negative option
+leg. The honest description of this structure family is **expensive insurance,
+not an income engine**.
+
+## The 0DTE academic position says the same thing more precisely
+
+[Vilkov, *0DTE Trading Rules*](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=4641356)
+(SPX, Sep 2016 → Jan 2024, static rules held to expiry) finds a 0DTE variance
+risk premium **does** exist, but *"the median P&L for most popular strategies
+tend to be negative"* and *"the average returns of most strategies are not
+statistically significant."* Per
+[Hull Tactical's reading](https://www.hulltactical.com/2026/07/08/0dte-options-tiny-edge-huge-distribution/):
+*"a trade with a small expected premium and a very large distribution around that
+premium"*, *"real but fragile"*, plausibly *"uneconomic after costs, slippage,
+execution errors"*. The one constructive lead: *"much of the P&L of these
+strategies can be explained by realized skewness in the underlying index
+return."*
+
+That is the same conclusion `docs/STRATEGY_MEASURABILITY_SCORING_2026_10_06.md`
+reached from our own data, arrived at independently.
+
+## What this changes about this backlog
+
+- **Adding variants does not buy evidence.** Ten parallel underpowered tests on
+  one underlying with correlated P&L are not stronger than one; with ten noisy
+  series something always looks good. This is a multiple-comparisons problem,
+  not a search problem.
+- **CNDR is now the benchmark, and it is wired in.** `scripts/cndr_benchmark.py`
+  runs non-gating in `calypso_health_checks`. A variant that merely matches
+  CNDR has matched an index that does not beat cash.
+- **The only family with evidence behind it is the equity-beta one** (CLL, BXMD).
+  That is a new capability — share positions and assignment handling, which this
+  repo has nowhere — not a variant. It is also the one thing here genuinely
+  uncorrelated with the fleet, precisely because it keeps the beta the fleet
+  removes. Not recommended on one research pass.
+- **Test the skewness conditional before building anything.** It is free; the
+  tick data is already recorded.
+
+## What could NOT be verified
+
+- **The T-bill decomposition is approximate.** FRED and Treasury were unreachable;
+  "cash paid roughly 2%" is an estimate, not a sourced figure. The CNDR returns
+  themselves are primary and exact.
+- **Neither SSRN paper was read directly** — SSRN and its mirrors return 403/429
+  to automated fetches. Vilkov's findings above are Hull's characterisation, and
+  Hull quotes no numbers. Read the paper before acting on the skewness lead.
+- **The S&P total-return figure uses an estimated 1.8% dividend yield**; the
+  price index is exact.
+- **Pre-2015 index history is Cboe's own backtest**, disclosed as such, and is
+  treated here only as the backtest arm.
+
 
 ## How to use this doc
 
@@ -386,6 +529,7 @@ Rationale: **Ease** is the highest of any candidate in this doc with non-trivial
 
 ## Sources
 
+- **Primary, 2026-12-15 pass:** [Cboe CNDR methodology](https://cdn.cboe.com/api/global/us_indices/governance/CNDR_Methodology.pdf) · [Cboe daily index history](https://cdn.cboe.com/api/global/us_indices/daily_prices/CNDR_History.csv) · [Vilkov, 0DTE Trading Rules](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=4641356) · [Hull Tactical commentary](https://www.hulltactical.com/2026/07/08/0dte-options-tiny-edge-huge-distribution/)
 - [Theta Profits](https://www.thetaprofits.com/) — primary source ecosystem for every strategy in this doc
 - Per-strategy source links are inline in each section above
 - [docs/THETA_PROFITS_STRATEGY_ANALYSIS.md](THETA_PROFITS_STRATEGY_ANALYSIS.md) — the superseded Jan 2026 pass, kept for historical source links
@@ -398,6 +542,7 @@ Rationale: **Ease** is the highest of any candidate in this doc with non-trivial
 
 | Date | Changes |
 |---|---|
+| 2026-12-15 | **Verifiable-evidence pass** — added the READ FIRST section. Cboe's CNDR (our structure, monthly, priced at the mid, zero costs) returned **7.09%/yr backtested vs 0.84%/yr over its 11.4 LIVE years**, below cash with a negative option leg; every market-neutral index is at the bottom of the table while every equity-beta one earns, and none beats the index outright. CNDR wired in as a standing benchmark (`scripts/cndr_benchmark.py`, non-gating in `calypso_health_checks`). Verdict: **add no new variants**. |
 | 2026-08-24 | Initial doc. Boomer Dan's 0DTE Levitation/Burrito Butterfly researched from a specific video; 8 more candidates pulled forward from the stale Jan-2026 doc and independently re-verified/re-scored against the current IBKR/HYDRA architecture via a parallel research workflow. |
 | 2026-08-24 | Added Skyline (4-Butterfly Overlay), Sorabh Khurana, from a second specific video (quick pass). |
 | 2026-08-24 | Redid Skyline via a dedicated deep-research pass (the quick pass was judged thinner than the other 9 entries) — raw-HTML strike verification, trader background check, Khurana's own supplementary methodology page (found a critical undisclosed-in-the-promo-article methodology issue: the backtest sums two separate 6-leg simulations rather than one true 12-leg simulation, plus a -54.2% max drawdown figure), and real independent skeptical commentary (regime-dependency failure, poor replication). Scores shifted (Ease 5→4, Diff 6→7, Uncorr 3→4, Overhead 5→4, Credibility held at 3) but the average and WEAK_CANDIDATE verdict are unchanged. |
