@@ -9,6 +9,67 @@ Account: paper only on this branch. Saxo Bank has been removed end-to-end
 — see Version History 2.0.0-rc.1 and `docs/migration/HYDRA_STANDALONE_REWRITE_PLAN.md`.
 
 
+### 2026-12-15 — 🔴 **THE LIVE SEAT PRINTED `$0` AS THE MAX LOSS OF AN
+### UNBOUNDED STRUCTURE.** Found on variant G's FIRST REAL POSITION, hours
+### after it took the live paper seat.
+###
+### G opened SC 7025 / SP 6895 for $755 credit at 10:46:18 ET. Every heartbeat
+### from then on read:
+###
+###     Max Loss: $250 (stops) / $0 (no stops)
+###
+### The `$250` is correct ($1,005 of per-side stops less $755 of credit). The
+### `$0` says an undefined-risk naked short strangle **cannot lose anything if
+### its stops fail** — the exact inverse of this strategy's defining property,
+### printed on the one seat in the fleet placing real orders, on day one.
+###
+### **Cause — third instance of one defect class.**
+### `MEICStrategy._calculate_max_loss_catastrophic` derives the figure from
+### `spread_width * 100 * contracts`. A permanently wingless structure has
+### width 0, so it computes `0 - total_credit`, which is NEGATIVE, and the
+### closing `max(0.0, ...)` clamps it to **0.0**. The same base-derives-from-
+### width assumption already produced G's capital-of-0 (fixed in `_entry_margin`,
+### D2) and the calendars' own override. The difference, and why this one is
+### worse: those produced an obviously ABSENT number, this produces a confident
+### WRONG one that a reader has every reason to trust.
+###
+### **Fix:** `StrangleStrategy._calculate_max_loss_catastrophic` returns
+### `float("inf")` while any naked short side is still live, and the heartbeat
+### renders that as **UNBOUNDED**. `inf` is deliberate over a large sentinel —
+### it is the true answer, cannot be mistaken for dollars, and forces consumers
+### to handle it rather than silently print a plausible figure.
+###
+### ⚠️ **Do NOT gate this on `requires_protective_wings`** — the obvious fix,
+### and it is wrong. Variant **H sets the same flag for the OPPOSITE reason**
+### (a LONG strangle: both legs bought, max loss IS the debit, bounded and known
+### before entry), and the calendars set it while overriding this method with
+### their own debit. The flag means "no wings", not "unbounded"; only a wingless
+### SHORT is unbounded. A test mutation that extends the override to H fails,
+### on purpose.
+###
+### ℹ️ **Display-only, verified not merely asserted.** `_build_daily_summary`
+### computes its own `max_loss_catastrophic` from
+### `capital_deployed - total_credit` and never calls this method, so no DB
+### column, no `daily_summaries` row and no state file can receive `inf`; the
+### only reachable consumers are log lines. `shared/logger_service` gained
+### `_fmt_risk_dollars` as belt-and-braces for the (fleet-wide disabled) Sheets
+### risk columns, since `f"{inf:.2f}"` renders the string `"inf"`.
+###
+### ⚠️ **A/B/C/F are untouched** — a defined-risk IC has a real bounded max loss
+### and the base arithmetic is right for it (pinned: 75pt / $1,000 credit ->
+### $6,500).
+###
+### Pinned by `tests/test_unbounded_max_loss_2026_12_15.py` (22 tests),
+### mutation-verified four ways: removing the override fails 6, extending it to
+### H fails 1, reverting the heartbeat format fails 2, dropping the formatter's
+### inf guard fails 1.
+###
+### 🔑 **Operator lesson, and it is this file's own:** the bug was not found by
+### a test or an alarm. It was found by READING the live seat's first heartbeat
+### line by line, because it was the first one that had ever mattered. Nothing
+### in 131 dry-run entries surfaced it — the figure was equally wrong all along
+### and nobody had reason to look.
+
 ### 2026-12-13 — TWO MEASUREMENTS, NO CODE CHANGE. Both are recorded here
 ### because the next reader will otherwise re-derive them from a wrong baseline,
 ### which is exactly what happened to me on the first pass.

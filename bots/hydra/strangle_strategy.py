@@ -384,6 +384,56 @@ class StrangleStrategy(HydraStrategy):
             pass
         return float(self._min_buying_power_per_unit()) * contracts
 
+    def _calculate_max_loss_catastrophic(self) -> float:
+        """A naked strangle's loss if the stops fail is UNBOUNDED — return inf.
+
+        Third instance of the same defect class as ``_entry_margin`` above: the
+        base derives the figure from ``spread_width x 100 x contracts``, and a
+        permanently wingless structure has no width. There the consequence was a
+        capital of 0; here it is worse, because the arithmetic does not merely
+        drop out, it produces a confident WRONG answer. With ``sw = 0`` the base
+        computes ``0 - total_credit``, which is negative, and the closing
+        ``max(0.0, ...)`` clamps it to **0.0** — so the live heartbeat printed
+        ``Max Loss: $250 (stops) / $0 (no stops)`` against variant G's first real
+        position on 2026-12-15. The ``$250`` is right (both stops firing costs
+        $1,005 of stops against $755 of credit). The ``$0`` states that an
+        undefined-risk naked short strangle cannot lose anything if its stops
+        fail, which is the exact opposite of this strategy's defining risk, on
+        the one seat in the fleet that places real orders.
+
+        ``float("inf")`` is deliberate rather than some large sentinel: it is the
+        true answer, it cannot be mistaken for a dollar figure, and it forces
+        every consumer to handle it explicitly instead of silently rendering a
+        number a reader would trust. Callers render it as ``UNBOUNDED``.
+
+        ⚠️ Do NOT gate this on ``requires_protective_wings``. Variant H sets the
+        same flag for the OPPOSITE reason (a LONG strangle: both legs bought, max
+        loss is the debit and is bounded and known before entry), and the
+        calendars set it too while overriding this method with their own debit.
+        The flag means "no wings", not "unbounded"; only a wingless SHORT is
+        unbounded. That is why this override lives on this class alone.
+
+        Display-only: no persistence path reaches a database or the state file.
+        ``_build_daily_summary`` computes its own ``max_loss_catastrophic`` from
+        ``capital_deployed - total_credit`` and never calls this method, so the
+        settlement row and every DB column are untouched.
+        """
+        if not self.daily_state.entries:
+            return 0.0
+        # A side that stopped, expired or was never placed carries no open naked
+        # risk. Only a LIVE naked short is unbounded.
+        for entry in self.daily_state.entries:
+            for side in ("call", "put"):
+                if getattr(entry, f"{side}_side_skipped", False):
+                    continue
+                if getattr(entry, f"{side}_side_stopped", False):
+                    continue
+                if getattr(entry, f"{side}_side_expired", False):
+                    continue
+                if getattr(entry, f"short_{side}_uic", None):
+                    return float("inf")
+        return 0.0
+
     def _calculate_stop_levels_hydra(self, entry: HydraIronCondorEntry) -> None:
         """Strangle stop policy: each naked short stops on ITS OWN credit + buffer.
 
