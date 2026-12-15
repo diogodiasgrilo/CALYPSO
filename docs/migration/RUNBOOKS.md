@@ -19,6 +19,13 @@
 > live paper seat moved to **`bl`** on **2026-10-09**; `hydra_variant_b` has been the DRY-RUN
 > control (`B-A`) ever since, so the emergency-stop command in this runbook stopped a shadow and
 > left the live seat trading for six weeks. **Fourth recurrence of this exact defect** — after
+> ⚠️ **And the seat moved AGAIN on 2026-12-14: it is now `g`, an UNDEFINED-RISK naked strangle.**
+> The stop commands in this file name `hydra_variant_g` and are correct as written. Because G has
+> no loss cap, stopping it is **not** by itself safe: `systemctl stop` halts new entries but leaves
+> any open naked short in the market. To actually be flat, stop the unit **and** close the position
+> (or roll back with `scripts/flip_g_rollback.sh`, which refuses while anything is open).
+>
+> (continuing the recurrence list) after
 > `systemctl stop hydra` (09-19), the GCS DB backup (`ab63407`), and the nightly gating audit
 > (2026-11-16). When the seat moves, grep every doc for the OLD unit name.
 >
@@ -552,7 +559,8 @@ If `journalctl` shows `json.decoder.JSONDecodeError` on `hydra_state.json` load:
 > (`data/hydra_state.json`, `data/state_snapshots/`, unit `hydra`). For a
 > variant, substitute the variant tree and unit: variant **B** →
 > `data/variant_b/hydra_state.json`, `data/variant_b/state_snapshots/`, unit
-> `hydra_variant_b`; the **live seat `bl`** → `data/variant_bl/...`, unit
+> `hydra_variant_b`; the **live seat `g`** (since 2026-12-14) → `data/variant_g/...`, unit
+> `hydra_variant_g`; the former seat **`bl`** → `data/variant_bl/...`, unit
 > `hydra_variant_bl`; variant **C** → `data/variant_c/...`, unit
 > `hydra_variant_c`. Restoring A's file over a variant (or vice-versa)
 > corrupts the wrong bot.
@@ -654,7 +662,7 @@ Expected: the conid mentioned in the alert is NOT in the position list (position
 
 ```bash
 # `hydra` is variant A, a DRY-RUN shadow — stopping it halts no trading.
-# Stop what actually trades: hydra_variant_g (the live seat since 2026-12-11), plus
+# Stop what actually trades: hydra_variant_g (the live seat since 2026-12-14), plus
 # hydra_variant_bm once real money runs (see STEP 0). hydra_variant_bl and
 # hydra_variant_b are DRY-RUN controls and halt nothing. (Said hydra_variant_b
 # until 2026-11-22 and hydra_variant_bl until 2026-12-11.)
@@ -785,7 +793,8 @@ row counts are non-zero and close to live; `ensure_schema()` returns `True`; bot
    gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo -u calypso gsutil ls gs://calypso-backups/ | tail -10"
    ```
 2. **Stop the affected unit** (the LIVE variant, not `hydra`, unless A is the one broken —
-   the live seat is **`bl`** since 2026-10-09; this said `hydra_variant_b` until 2026-11-22):
+   the live seat is **`g`** since 2026-12-14 — it was `bl` from 2026-10-09, and this said
+   `hydra_variant_b` until 2026-11-22):
    ```bash
    gcloud compute ssh calypso-bot --zone=us-east1-b --command="sudo systemctl stop hydra_variant_g"
    ```

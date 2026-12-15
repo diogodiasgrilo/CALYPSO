@@ -46,7 +46,9 @@
 > - This file lives at `docs/migration/` (not `docs/`).
 >
 > **Currency refresh 2026-09-12.** Two things this file used to get wrong:
-> - **It was written A-centric.** The live seat is **variant B** (since 2026-07-24, RB-9) — apply every gate
+> - **It was written A-centric.** ⚠️ **The live seat is `g` since 2026-12-14** (an undefined-risk naked
+>   strangle — see RB-11 and `G_HALT_CRITERIA.md`); it was **`bl`** 2026-10-09 → 2026-12-14 and
+>   **variant B** 2026-07-24 → 2026-10-09 (RB-9) — apply every gate
 >   to whichever variant `variant_readers.live_seat_id()` reports, and read `hydra.service` /
 >   `config.json` below as *"the live variant's unit / config"*. Today that is `hydra_variant_b.service` and
 >   `config_variant_b.json`.

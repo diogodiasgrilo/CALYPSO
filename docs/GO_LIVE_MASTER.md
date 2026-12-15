@@ -48,7 +48,15 @@ is each variant's `config_variant_*.json` `dry_run` on the VM; this table is the
 
 **Level-II (real-money) status for B is measured gate-by-gate in [§2-bis](#2-bis-level-ii-real-money-gate-status--measured-2026-09-12) below.**
 
-**Key takeaways:** 🔴 **CORRECTED 2026-11-22 — the live variant is `bl`, NOT B.** The seat moved
+**Key takeaways:** 🔴 **CORRECTED AGAIN 2026-12-14 — the live variant is `g`, an UNDEFINED-RISK naked
+strangle at 1 contract.** G took the live paper seat after the close on 2026-12-14; `bl` was demoted to a
+dry-run shadow in the same action, because the two pick the same short strike on 42% of shared sessions and
+IBKR would merge them. **Everything below about `bl` as the live seat describes 2026-10-09 → 2026-12-14.**
+⚠️ The live seat has **left the `ic_0dte` group** — defined risk, protective wings and `LIVE_HALT_CRITERIA.md`
+all stop applying to it; G is governed by **GH1–GH11** in [`G_HALT_CRITERIA.md`](migration/G_HALT_CRITERIA.md).
+⚠️ **G had never placed a real order before 2026-12-15 10:45 ET** — its +$3,922.55 / t = 1.04 is simulated.
+
+**Previously (2026-11-22):** the live variant is `bl`, NOT B. The seat moved
 on **2026-10-09** (same `BrandonHydraStrategy` code, grid shifted to **12:15 / 12:45 / 13:15 / 13:45 /
 14:15 / 14:45**; 15:15 removed 10-13). **B keeps id `b`, is displayed B-A, and is now the dry-run
 CONTROL** `bl` is measured against. This document said "B is the only live variant" for six weeks
@@ -74,7 +82,7 @@ that is the moment nobody re-reads it.
 
 | # | Blocker | Why it matters | Status |
 |---|---|---|---|
-| **G-1** | **`fomc_announcement_skip = false`** | G is the ONLY variant that trades FOMC announcement days; A/B/C all skip them. So the one strategy with **unbounded** loss is the only one taking Fed-event risk. **Deliberately left ON in dry-run** — event days are rare (~8/yr) and the data is scarce and valuable, and nothing is at risk in simulation. It must be a conscious decision at promotion, not an inherited default. | **DECIDED 2026-12-07 — split.** The LIVE seat skips announcement days (`flip_g_live.sh` sets `fomc_announcement_skip:true`, and **Guard 5 refuses to flip at all** if the first live session would be an announcement day or T+1). The event-day question is NOT abandoned: it is recoverable at zero risk by a dry-run shadow with the flag `false`, which is the same control pattern `bl`/`B-A` already uses. Cost of the split: ~8 event days/yr of live-seat data. |
+| **G-1** | **`fomc_announcement_skip = false`** → **`true` since 2026-12-14** | ✅ **RESOLVED by the flip.** G was the ONLY variant trading FOMC announcement days; A/B/C all skip them. So the one strategy with **unbounded** loss is the only one taking Fed-event risk. **Deliberately left ON in dry-run** — event days are rare (~8/yr) and the data is scarce and valuable, and nothing is at risk in simulation. It must be a conscious decision at promotion, not an inherited default. | **DECIDED 2026-12-07 — split.** The LIVE seat skips announcement days (`flip_g_live.sh` sets `fomc_announcement_skip:true`, and **Guard 5 refuses to flip at all** if the first live session would be an announcement day or T+1). The event-day question is NOT abandoned: it is recoverable at zero risk by a dry-run shadow with the flag `false`, which is the same control pattern `bl`/`B-A` already uses. Cost of the split: ~8 event days/yr of live-seat data. |
 | **G-2** | No live track record on event days | n=1. 2026-09-16 cost −$708.80 on 1 contract (≈ −$4,960 at B's 7c) — but it also collected 8× normal premium, so one bad day is not a policy. | **OPEN — and no longer blocking the flip.** Now n=2: 2026-09-16 −$708.80, 2026-10-28 **+$860.80**, net **+$152.00** — which is exactly why it cannot decide anything. G-1's split removes this from the critical path: the live seat sits out event days, so a verdict is no longer a precondition for promotion. |
 | **G-3** | Undefined risk is not covered by the halt criteria | [`LIVE_HALT_CRITERIA.md`](migration/LIVE_HALT_CRITERIA.md) thresholds were derived from **B**, a defined-risk IC whose per-side loss is capped by spread width. A naked strangle has no such cap, so H1/H2 dollar limits do not transfer. | **DRAFTED 2026-12-07 → [`G_HALT_CRITERIA.md`](migration/G_HALT_CRITERIA.md) (GH1–GH11), awaiting the operator's approval commit.** Derived from G's own 73 sessions / 113 stops. **Three of B's ten rows are not merely imprecise but WRONG for G**, and two would have halted it on day one: B's H3 (≥3 stops) fires on 20.5% of G's sessions and H4 (≥4 consecutive stop-days) against G's **14-session** streak, while H6 ("naked short detected") is vacuous for a strategy that is naked by design. **G gets no count-based hard halt.** `flip_g_live.sh` Guard 4 refuses to arm G until the approval commit exists. |
 
