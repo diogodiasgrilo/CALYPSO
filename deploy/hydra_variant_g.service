@@ -1,5 +1,5 @@
 [Unit]
-Description=HYDRA Variant G (0DTE SPX Strangle — two naked short legs, undefined risk, no protective wings) | DRY-RUN-LOCKED: the full strategy runs in SIMULATION only (StrangleStrategy refuses any non-dry_run construction), so this unit places NO real orders and cannot touch the shared paper account. Going live is a deliberate, later operator decision, NOT a config flip — the naked-short stop and broker-margin sizing are wired, but live arming requires an explicit operator flip after paper verification. See bots/hydra/strangle_strategy.py's module docstring.
+Description=HYDRA Variant G (0DTE SPX Strangle — two naked short legs, undefined risk, no protective wings) | ⚠️ LIVE PAPER SEAT since 2026-12-14: this unit PLACES REAL ORDERS on the shared paper account. Sizing is capped at 1 contract in code (MAX_LIVE_CONTRACTS) because sizing is the only cap on an uncapped structure. Arming needs TWO keys — dry_run=false AND strategy.undefined_risk_live_ack — so dry_run=false alone raises ConfigError. Halt criteria GH1-GH11: docs/migration/G_HALT_CRITERIA.md. Rollback: scripts/flip_g_rollback.sh (flatten G first). See bots/hydra/strangle_strategy.py's module docstring.
 # OAuth 1.0a is gateway-free and headless — no IB Gateway, no token-keeper
 # service. network-online.target so the OAuth handshake to api.ibkr.com
 # has DNS+TLS available at startup.
