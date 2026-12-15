@@ -725,9 +725,38 @@ overwrites the paper credentials the live seat is trading on. Procedure:
 > ⚠️ **G was PROMOTED to the live paper seat on 2026-12-14** (after the close, settlement confirmed on
 > both seats, all eight guards clear, `bl` demoted first). The four items below were the 2026-12-07
 > preparation and all remain in force — the two-key gate, GH1-GH11, the G-1 split and the flip scripts.
-> ⚠️ **Its first real order is 2026-12-15 10:45 ET.** Until then G had NEVER placed a real order: all
-> 131 dry-run entries were simulated fills, and 113 of 113 stops filled worse than their trigger. The
-> dry-run record is therefore not evidence about live execution.
+> ✅ **G placed its first real orders on 2026-12-15 and the seat works** — 2 entries, 2 stops, 2 sides
+> held to expiry, **net ≈ +$293**, 0 errors, 0 restarts, peak margin ~1%. Two findings outrank the P&L:
+> **(a) both stops filled BETTER than our own marketable limit** ($6.70 vs a $7.10 limit; $2.45 vs
+> $2.55), against a dry-run record of **113 of 113 filling worse** — so the sim's stop pessimism is not
+> being confirmed, though **ENTRY fills still have no live benchmark and that is where G's edge lives**
+> (~$38/entry on a ~$468 credit). **(b) A GH7 breach: an untracked naked short sat on the account ~12
+> minutes** (see the ORDER-010 note below). ⚠️ **The day's sign was decided inside sampling noise** —
+> the short put expired worthless by **~0.3 points** (SPX 6895.28 against strike 6895), and one point
+> is $100 here. Do not read one profitable session as validation; the dry-run record remains **not**
+> evidence about live execution.
+>
+> 🔴 **ORDER-010 recurred on day 1, at 1 contract, and the monotonic-fill guard is BLIND to this
+> variant.** E#2's put placed in two rungs; rung 1 was cancelled reading `0/1 filled` and **had
+> filled** — broker held −2 where G booked 1. Read back afterwards, order `1760501598` still reports
+> `filledQuantity: 0.0, totalSize: 0.0, sizeAndFills: '0/0', Cancelled/Rejected` while carrying
+> `avgPrice: '3.30'`: it **never** reports a non-zero count, so "a cumulative fill cannot decrease"
+> has no high-water mark to preserve. **What caught it was POS-003 / QTY-LEDGER**, HIGH alert at
+> 11:32:12, naming conid, the −2 vs −1 and `$323.39 of premium OUTSIDE the booked record` — derived
+> from the same cost-basis arithmetic ($3.2339 matches 3.30+3.20, excludes 3.20+3.20). Closed by one
+> operator BUY @ $1.85; that P&L is in no `trade_entries` row and lands in
+> `unattributed_overlay_pnl`. **Reconciliation is the working detector for this class; the order
+> record is not and cannot be.** ⚠️ **1 contract is NOT a structural defence** — this arrived via
+> multi-RUNG pricing, not partial fills.
+>
+> ⚠️ **The ~20s position-read lag quoted throughout this file measured 2m40s on 12-15** (remediating
+> fill placed 11:33:04, visible between 11:35:17 and 11:35:42). The same staleness is why the A2 guard
+> read `+0` against an expected `−1`. Re-measure before relying on the 20s figure.
+>
+> ✅ **First live firing of the `SETTLEMENT-SPX GUARD`**, 16:30: it rejected an after-hours read of
+> $6,984.58 (1.30% above the recorded close) and used the recorded close — the guard built after the
+> 2026-10-14 `bl` phantom −$12,710. Nothing was at stake (both strikes OTM either way), but it fired
+> correctly and unprompted.
 >
 > Four things changed on 2026-12-07;
 > no trading behaviour did. (1) The hard dry-run lock became a **two-key gate**: `dry_run=false` is
