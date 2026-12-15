@@ -37,6 +37,7 @@ migration history.
 import os
 import sys
 import time
+import math
 import signal
 import argparse
 import logging
@@ -1329,9 +1330,17 @@ def run_bot(config: dict, dry_run: bool = False, check_interval: int = 1, config
                     max_loss_c = status.get('max_loss_catastrophic', 0)
                     return_pct = (net_pnl / capital * 100) if capital > 0 else 0
                     return_sign = "+" if return_pct >= 0 else ""
+                    # An undefined-risk structure (variant G's naked strangle)
+                    # returns inf here: its loss if the stops fail really is
+                    # unbounded. Render that as a WORD — "$inf" reads like a
+                    # formatting bug, and the old "$0" read like safety.
+                    _ml_c = (
+                        "UNBOUNDED" if math.isinf(max_loss_c)
+                        else f"${max_loss_c:,.0f}"
+                    )
                     trade_logger.log_event(
                         f"  Capital: ${capital:,.0f} | "
-                        f"Max Loss: ${max_loss_s:,.0f} (stops) / ${max_loss_c:,.0f} (no stops) | "
+                        f"Max Loss: ${max_loss_s:,.0f} (stops) / {_ml_c} (no stops) | "
                         f"Return: {return_sign}{return_pct:.1f}%"
                     )
 

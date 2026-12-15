@@ -15,6 +15,7 @@ Date: 2024
 
 import logging
 import json
+import math
 import os
 import smtplib
 from datetime import datetime
@@ -40,6 +41,26 @@ from shared.market_hours import get_us_market_time
 
 # Configure module logger
 logger = logging.getLogger(__name__)
+
+def _fmt_risk_dollars(value) -> str:
+    """Format a risk figure that may be INFINITE.
+
+    Variant G's undefined-risk naked strangle returns ``inf`` for
+    ``max_loss_catastrophic`` — its loss if the stops fail genuinely is
+    unbounded. ``f"{inf:.2f}"`` renders the string ``"inf"``, so guard the
+    handful of row-builders that format these columns. Sheets writes are
+    disabled fleet-wide, so this is belt-and-braces rather than a live path.
+    """
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return "0.00"
+    if math.isinf(f):
+        return "UNBOUNDED"
+    if math.isnan(f):
+        return ""
+    return f"{f:.2f}"
+
 
 
 class TradeRecord:
@@ -2246,7 +2267,7 @@ class GoogleSheetsLogger:
                     (f"{summary['sortino_ratio']:.2f}"
                      if summary.get('sortino_ratio') is not None else ""),
                     f"{summary.get('max_loss_stops', 0):.2f}",
-                    f"{summary.get('max_loss_catastrophic', 0):.2f}",
+                    _fmt_risk_dollars(summary.get('max_loss_catastrophic', 0)),
                     # MKT-018 Early Close (2 cols)
                     summary.get("early_close", "No"),
                     summary.get("early_close_time", ""),
@@ -2850,7 +2871,7 @@ class GoogleSheetsLogger:
                     f"{metrics.get('avg_daily_pnl', 0):.2f}",
                     # Risk & Return Metrics
                     f"{metrics.get('max_loss_stops', 0):.2f}",
-                    f"{metrics.get('max_loss_catastrophic', 0):.2f}",
+                    _fmt_risk_dollars(metrics.get('max_loss_catastrophic', 0)),
                     f"{metrics.get('capital_deployed', 0):.2f}",
                     f"{metrics.get('return_on_capital', 0):.2f}",
                     # MKT-018 Early Close (2 cols)
