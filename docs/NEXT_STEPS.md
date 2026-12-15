@@ -5,8 +5,10 @@
 > [`docs/migration/PROJECT_STATUS.md`](migration/PROJECT_STATUS.md) (project-wide state) and the per-effort
 > design docs.
 >
-> **Last updated: 2026-12-07 (Mon).** **Read §A-nov FIRST — it is the current state** (variant G
-> prepared for the live paper seat; the decision is on the operator). Then **§A-oct**, which §A-nov
+> **Last updated: 2026-12-14 (Mon).** **Read §A-dec FIRST — it is the current state** (variant G
+> IS the live paper seat as of 2026-12-14; its first real order is 2026-12-15 10:45 ET). Then
+> **§A-nov** (the 2026-12-07 preparation snapshot, which §A-dec supersedes for *current state*).
+> Then **§A-oct**, which §A-nov
 > supersedes for *current state* but which remains the fuller fleet snapshot and itself corrects
 > §A-pent's PLAN, whose #1 item reads as pending but shipped weeks ago. Then §A-sept for the live-seat
 > change of 2026-10-09. (§A-pent is the 2026-10-08 snapshot and §A0 the 2026-09-19 one, both kept for
@@ -14,6 +16,81 @@
 > it is done or superseded; **verify against the code before acting on anything there.** Real live
 > items still live in §5 (entry-schedule lock, E calendar-stop analyzer) and §6 (Brandon fill-quality
 > confirmations), which is why those sections are kept rather than deleted.
+
+---
+
+# §A-dec. ⭐ NEW LIVE SEAT `g` — 2026-12-14 (Mon), flipped 22:47 ET. READ THIS FIRST.
+
+**The live paper seat is `g`.** Not `bl`, not B. It moved after the close on 2026-12-14 and the
+first real order G has ever placed is due **2026-12-15 10:45 ET**.
+
+| | |
+|---|---|
+| seat | **`g`** — `hydra_variant_g.service`, 0DTE SPX short strangle |
+| structure | **two naked shorts, no protective wings, NO LOSS CAP** |
+| size | **1 contract**, capped in code (`MAX_LIVE_CONTRACTS`), week 1 is 1c every day |
+| arming | **two keys** — `dry_run=false` AND `strategy.undefined_risk_live_ack`; one alone raises `ConfigError` |
+| demoted | `bl` → dry-run shadow (held the seat 2026-10-09 → 2026-12-14) |
+| halt criteria | **GH1–GH11**, `docs/migration/G_HALT_CRITERIA.md` — `LIVE_HALT_CRITERIA.md` does NOT transfer |
+| rollback | `scripts/flip_g_rollback.sh` (flatten G first), or `systemctl stop hydra_variant_g` |
+
+## Why it was a SWAP and not an addition
+
+G and `bl` both anchor to 8δ on the ONE shared paper account and chose the **same short strike on
+42% of shared sessions**. IBKR merges positions at `(conid, side)` while `bl` reconciles on
+`(conid, quantity)`, so two live seats sharing a strike inflate quantity and misdirect stop closes.
+`flip_g_live.sh` enforces the order and refuses unless the account is flat.
+
+## What the flip actually did
+
+All eight guards cleared (broker session · same-ET-day smoke PASS · two-key gate deployed ·
+halt-criteria approval commit `ba3693eb` · FOMC window · taxonomy declares the seat · account flat ·
+both seats settled). Then: `bl` demoted → G armed → agents' `read_db` repointed to `variant_g`
+(STEP 3, backup at `agents_config.json.bak-flip-g`) → dashboard restarted.
+
+Verified after: `live_seat_id() = g`, taxonomy `g=live bl=dry_run_shadow`, exactly one live config
+fleet-wide, `ACCOUNT-ASSERT OK`, `STRANGLE ARMED LIVE … contracts_per_entry=1`, `NRestarts=0`,
+0 errors, all feeds real-time, account flat.
+
+## Three things that bit, or nearly did
+
+1. 🔑 **`--check` must run as ROOT.** Run as `sudo -u calypso` it is not merely wrong, it is
+   *misleading*: every guard that probes through `runuser` returns `ERR` and the summary reads as
+   six blockers, including a false "no approval commit". Nothing mutates, but a reader would
+   conclude the flip was not ready when it was.
+2. 🔴 **`config_variant_g.json` and `config_variant_bl.json` were NOT `skip-worktree`'d** (only
+   b/c/d/e were), so the flip left them dirty. That would have blocked HOMER's nightly `git rebase`,
+   and worse, would have allowed **G's `undefined_risk_live_ack` to be committed into a tracked
+   sample** — an armed sample is precisely the hazard the second key exists to prevent, because a
+   fast-forward pull can overwrite these files in place despite the flag. Both now carry it.
+3. ⚠️ **Both unit `Description=` strings were exactly inverted** after the swap: G's still said
+   "DRY-RUN-LOCKED … places NO real orders" while live and armed, `bl`'s still said "LIVE paper
+   seat". Fixed — and it cost the strict clean-day streak (5 → 1), since `deploy/hydra*.service`
+   is ECONOMIC on the measurement clock. Accepted deliberately: an inverted warning on a
+   naked-short seat is the costlier of the two.
+
+## What is NOT established
+
+**Nothing about G's live edge.** Its dry-run lifetime is **+$3,922.55 over 131 entries, t = 1.04** —
+a confidence interval containing zero — with **77% earned in five days**, on **simulated fills
+throughout**, and **113 of 113 stops filled worse than their trigger**. Correlation with the old
+seat is **+0.021**, which is what made it the one structurally independent candidate; that is an
+argument for *measuring* it, not evidence it works. Worst dry-run session −$1,191.30, max drawdown
+−$2,902.70, max consecutive stop-day streak **14**, peak margin utilisation 1.05%.
+
+⚠️ **G's count-based halts are deliberately absent.** B's H3 (≥3 stops) fires on 20.5% of G's
+sessions and H4 (≥4 consecutive stop-days) is below G's measured streak of 14 — both would have
+halted it on day one. G's triggers are dollar- and integrity-based instead.
+
+## Next
+
+- **Before 10:45 ET each day of week 1:** confirm broker session, G armed, exactly one live seat,
+  account flat, feeds real-time, ARGUS pass.
+- **Watch the first real fill against GH1** (debit > 2× trigger) **and GH3** (open naked side past
+  −$1,000 unrealized loss — and note `mae_value` is *cost-to-close*, so subtract the side's credit).
+- Still open fleet-wide: the `MONITOR-STARVED` window (entry attempts block the stop monitor
+  162–318s against a 54s stop warning time) — **G inherits this**, and it is live-seat-only, so no
+  shadow can surface it.
 
 ---
 

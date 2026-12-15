@@ -11,15 +11,27 @@
 > ### ⚠️ THE MOST IMPORTANT CORRECTION TO THIS FILE (2026-09-18)
 > Everything below about go-live sequencing describes **June 2026** and is
 > superseded. The current facts:
-> - ⚠️ **SUPERSEDED 2026-11-22: the live paper seat is `bl`, NOT B.** It moved on
+> - 🔴 **SUPERSEDED AGAIN 2026-12-14: the live paper seat is `g`, NOT `bl` and NOT B.**
+>   G — the 0DTE SPX short strangle, **two naked shorts, no protective wings, no loss
+>   cap**, at **1 contract** — took the seat after the close on 2026-12-14. `bl` was
+>   demoted to a dry-run shadow in the same action (it had to be: the two pick the same
+>   short strike on 42% of shared sessions, and IBKR would merge them).
+>   ⚠️ **The seat has left the `ic_0dte` group entirely** — the fleet's only
+>   real-order-placing strategy no longer has defined risk. G's halt criteria are
+>   GH1–GH11 in `G_HALT_CRITERIA.md`; `LIVE_HALT_CRITERIA.md` does NOT transfer.
+>   **G's first real order ever is 2026-12-15 10:45 ET** — its entire +$3,922.55 /
+>   t = 1.04 record is SIMULATED fills.
+> - ⚠️ **Previously (2026-11-22): the live paper seat is `bl`, NOT B.** It moved on
 >   2026-10-09 (same Brandon code, 12:15–14:45 grid). B keeps id `b`, is displayed
->   **B-A**, and is now the dry-run **control** its successor is measured against.
+>   **B-A**, and became the dry-run **control** its successor is measured against.
 >   This bullet said "B is the LIVE PAPER SEAT" for six weeks after that stopped
->   being true — in the block this file calls its most important correction.
+>   being true — in the block this file calls its most important correction. That
+>   is now **twice** this same bullet has gone stale on a seat change.
 >   The narrative below still says "B/C stay dry-run" and "variant A will
 >   auto-flip" — both long dead.
-> - **A and C are dry-run shadows.** D, E, F, G are dry-run-locked.
-> - **NINE variants run** (corrected 2026-11-22; said EIGHT): A, **`bl` (live)**,
+> - **A, C and now `bl` are dry-run shadows.** D, E, F, H are dry-run-locked; `gf` is a
+>   permanent dry-run FOMC shadow of G. **G is LIVE.**
+> - **TEN variants run** (corrected 2026-12-14; said NINE, and EIGHT before that): A, **`g` (LIVE)**, `bl` (demoted 2026-12-14), **`gf`** (FOMC shadow of G),
 >   `b` (B-A, control), C — 0DTE IC · D/E multi-day calendars · F Ghauri
 >   mean-reversion · G naked strangle · **H long strangle (trades SPY, not SPX)**.
 >   H was missing from this list until 2026-10-08, the same omission CLAUDE.md
@@ -45,7 +57,7 @@
 > this exact rot, and it cost something this time: §A-pent's PLAN **#1 reads as pending but
 > shipped weeks ago**, and a session nearly re-did it. Full detail in
 > [`docs/NEXT_STEPS.md`](../NEXT_STEPS.md) **§A-oct**; the state-changing items:
-> - **The live seat is `bl`, not B** (since 2026-10-09) — the same Brandon code on a
+> - ⚠️ **SUPERSEDED 2026-12-14 — the live seat is `g`.** Previously: the live seat is `bl`, not B (2026-10-09 → 2026-12-14) — the same Brandon code on a
 >   12:15–14:45 grid. **B keeps id `b`, is displayed B-A, and is now the dry-run CONTROL.**
 >   ⚠️ The shift is **not validated**: permutation p = 0.597.
 > - **Epoch-honoured records, 2026-11-22:** `bl` −$5,882.75 / 31d / t = −0.94 · `b`
