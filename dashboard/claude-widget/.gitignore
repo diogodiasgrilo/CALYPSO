@@ -1,0 +1,15 @@
+# Build artefacts of the widget checker — regenerated on every run.
+.rounds.json
+kept/
+*.svg
+png/
+index.html
+preview.json
+start.js
+look.json
+
+# The sampled live feed. Gitignored because it is a snapshot of real session
+# P&L, and because the widget builder requires it NOT to be published with the
+# artifact. Regenerate with the curl in README.md.
+replies.json
+feed.raw.json

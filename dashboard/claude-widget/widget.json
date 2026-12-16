@@ -1,0 +1,20 @@
+{"skill": "396d34a6.f8f4c71d", "harness": "1.1", 
+  "name": "HYDRA Live Seat",
+  "prompt": "Revamp my iPhone Home Screen widget for the HYDRA trading bot so it is a proper widget and all the numbers are correct. It was showing about -496 for variant G when the real figure was about -180. Show today's net P&L for the live seat split into what is locked in and what is still open, how many entries and stops there have been today, when the next entry is, the lifetime P&L, and the rest of the fleet grouped so credit, net-debit and naked-risk strategies are never ranked against each other. World class with cool design. Reads the dashboard's aggregate-only public feed at domytrade.com.",
+  "look": {
+    "level": 2,
+    "style": "Open and locked",
+    "idea": "Today's number, and how much of it is not settled yet",
+    "hero": "today's net P&L with its caret, over one capsule split into locked-in and still-open",
+    "palette": "deep sky, amber accent, mint gain, coral loss",
+    "type": "default, hero 48 in large, 34 elsewhere",
+    "archetype": "number"
+  },
+  "hosts": ["domytrade.com"],
+  "location": false,
+  "settings": [],
+  "connector": null,
+  "updates": [
+    {"kind": "poll", "origin": "inferred", "minutes": 15}
+  ]
+}
