@@ -15,7 +15,8 @@ from dashboard.backend.ws.manager import ConnectionManager
 from dashboard.backend.ws.broadcaster import Broadcaster
 from dashboard.backend.ws import router as ws_router_module
 from dashboard.backend.routers import (auth as auth_router, hydra, metrics, market, agents,
-                                       widget, variants, dc, strategies, long_strangle)
+                                       widget, public_widget, variants, dc, strategies,
+                                       long_strangle)
 from dashboard.backend.services import auth_db
 from dashboard.backend.services.live_state import LiveStateProvider
 from dashboard.backend.services.state_reader import StateFileReader
@@ -101,6 +102,14 @@ app.include_router(agents.router, dependencies=_api_guard)
 # every other router, which is why it gets its own dependency rather than being
 # folded into require_session.
 app.include_router(widget.router, dependencies=[Depends(require_widget_token)])
+# /api/public/widget is UNAUTHENTICATED, by operator decision on 2026-12-16, so
+# that the Claude app's Home Screen widget can read it — that widget cannot send
+# a credential at all. It is aggregate-only and built from an explicit allowlist
+# (see the module docstring): no strikes, conids, per-entry rows, order ids,
+# account id/value, margin or contract counts. Mounted with NO dependencies
+# deliberately; do not fold it into a guarded router, and do not widen its
+# payload without re-reading that docstring.
+app.include_router(public_widget.router)
 app.include_router(variants.router, dependencies=_api_guard)
 app.include_router(dc.router, dependencies=_api_guard)  # Strategy D native view
 app.include_router(strategies.router, dependencies=_api_guard)  # taxonomy-driven strategy + group API
