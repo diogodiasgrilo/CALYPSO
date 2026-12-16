@@ -92,7 +92,7 @@ halted it on day one. G's triggers are dollar- and integrity-based instead.
   162–318s against a 54s stop warning time) — **G inherits this**, and it is live-seat-only, so no
   shadow can surface it.
 
-## DAY 1 — 2026-12-15 (Tue). The seat works. Net ≈ +$293. One integrity breach, found and closed.
+## DAY 1 — 2026-12-15 (Tue). The seat works. Net **+$169.10** (settled). One integrity breach, found and closed.
 
 | | fill |
 |---|---|
@@ -100,7 +100,11 @@ halted it on day one. G's triggers are dollar- and integrity-based instead.
 | E#1 put stopped 10:59:47 (trigger $670) | **$6.70** vs our $7.10 limit → −$150 |
 | E#2 11:16:55 short 7025C / 6895P | $1.40 + $3.20 = **$460 credit** |
 | E#2 call stopped 11:23:19 (trigger $240) | **$2.45** vs our $2.55 limit → −$105 |
-| survivors held to expiry | E#1 call +$235, E#2 put +$320 |
+| E#1 call ran to settlement | expired worthless **+$235** |
+| E#2 put ran to settlement | **settled ITM by 1.24pt** — $320 credit − $124 intrinsic = **+$196** |
+
+**Settled totals (`daily_summaries`): gross +$176.00, commission $6.90, net +$169.10.** Per entry:
+E#1 **+$85** (755 − 670 put stop), E#2 **+$91** (460 − 245 call stop − 124 put settlement).
 
 0 errors, 0 restarts, 9 alerts (2 stop-loss, 1 position-mismatch, 6 routine snapshots), peak margin
 ~1%, both legs reconciled −1/−1 against the broker at the close.
@@ -109,9 +113,44 @@ halted it on day one. G's triggers are dollar- and integrity-based instead.
 The sim's stop pessimism is not being confirmed. **ENTRY fills remain unbenchmarked** and that is
 where the edge lives (~$38/entry on a ~$468 credit), so one day changes nothing there.
 
-⚠️ **The sign was decided inside sampling noise.** The short put expired worthless by **~0.3 points**
-(SPX last tick 6895.28 vs strike 6895; `bl`/`b`/`c` recorded 6895.90 / 6895.28 / 6897.14). One point
-is $100 on this contract. Do not read a profitable day 1 as validation.
+🔴 **CORRECTED post-settlement — this section first said "net ≈ +$293" and "the short put expired
+worthless by ~0.3 points". Both were wrong, and wrong the same way: a pre-bell TICK read as the
+close.** E#2's put **settled ITM by 1.24 points** and cost **$124**. The bot logged it correctly and
+in full at 22:00:40, deriving the whole figure:
+
+> `Entry #2 put side settled ITM (SPX=6893.76 vs short 6895, 1.24pt intrinsic): booking $196.00`
+> `(credit $320.00 - settlement $124.00) — NOT a worthless expiry`
+
+Nothing was misbooked. The fleet audit the same night returns `G OK — 79 summary days, 141 entries,
+all identities hold`.
+
+🔑 **The finding that outlasts the $124: "the recorded intraday close" is NOT one number.** Each
+process samples its own last tick before the bell, so for the SAME session the fleet recorded:
+
+| variant | `spx_close` | short put 6895 would be |
+|---|---|---|
+| `c`, **`g`**, `gf` | **6893.48** | ITM by 1.52pt |
+| `b` | 6895.28 | worthless |
+| `bl` | 6895.90 | worthless |
+| `f` | 6896.01 | worthless |
+
+A **2.53-point spread, with the short strike INSIDE it**. One point is $100 here, so on this day
+**which process you asked decided the sign of ~$124–152 on that leg.** Settlement itself used a live
+22:00 read of **6893.76** — a fourth number, and the one that actually moved money.
+
+⚠️ **This is a weakness in the SETTLEMENT-SPX GUARD's FALLBACK, not in the guard.** The guard did its
+job: it rejected the frozen after-hours $6,984.58 at 16:30, 18:00 and 20:00. But each of those lines
+asserts it is "using the RECORDED close **$6895.28**", while settlement at 22:00 used **$6893.76** —
+by then the quote was fresh and within tolerance, so the guard passed and never fired. Defensible
+behaviour (a 22:00 live read beats a tick taken 9s before the bell), but **the log asserted a price
+that was not the one used** — the repo's own "log lines must DERIVE, not assert" class.
+
+**Deliberately NOT fixed tonight:** the right fix (sample at the bell, or settle from an official
+settlement print) lands in `strategy.py`, which is ECONOMIC to `scripts/measurement_clock.py` and
+would reset the strict clean-day streak gating real money. Bundle it. Until then **do not read any
+single variant's `spx_close` as the session's close.**
+
+Do not read a profitable day 1 as validation.
 
 🔴 **GH7 breach — an untracked naked short for ~12 minutes.** E#2's put placed in two rungs; rung 1
 cancelled reading `0/1 filled` **had** filled, so the broker held −2 where G booked 1. **G's own
@@ -119,7 +158,14 @@ POS-003 caught it and alerted HIGH at 11:32:12** — `QTY-LEDGER conid 953588952
 expected (-2 vs -1) at avg $3.2339 — est $323.39 of premium is OUTSIDE the booked record` — deriving
 the cost-basis proof independently (3.2339 matches 3.30+3.20, excludes 3.20+3.20). Closed by one
 operator BUY @ $1.85 (order `1760501605`), realising ≈ +$145 on a contract sold at $3.30; that P&L
-sits in no `trade_entries` row and lands in `unattributed_overlay_pnl`.
+sits in no `trade_entries` row.
+
+⚠️ **Corrected: it did NOT land in `unattributed_overlay_pnl` either — that column reads `0.0` on the
+settled row.** So the ≈ +$145 the account really earned on that contract appears **nowhere in G's
+record**: not in `trade_entries`, not in `trade_stops`, not in the overlay residue. The books are
+internally consistent (every identity holds) precisely because the contract was never in them. That
+is the ORDER-010 class costing *accuracy* rather than money this time — and it is why the detector
+has to be reconciliation against the broker, not the order record.
 
 **GH7 says "any unreconciled", so the condition fired and a halt was deliberately NOT taken:** the
 breach was closed, the remaining legs reconciled, and `systemctl stop hydra_variant_g` strips the
