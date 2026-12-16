@@ -35,6 +35,9 @@ const { t, second, round, root, gray, muted, accent, well } = system({
 // AND a caret. Both are light on the deep ground, so both clear 4.5:1, and a
 // tinted Home Screen strips the hue but keeps the caret.
 const GAIN = "#7EE8C7", LOSS = "#FFB0A3", TRACK = "#FFFFFF2E", FLAT = "#FFFFFF59";
+// Lifetime sits BEHIND today in the hierarchy, so it is dimmer than `muted`,
+// which is bright enough to out-shout the coloured column beside it.
+const QUIET = P("#FFFFFFA8", "#FFFFFF8A");
 
 const nf = (locale, o) => new Intl.NumberFormat(locale, o);
 // At most 4 significant digits in a hero, so dollars, never cents.
@@ -101,22 +104,38 @@ const TAG = { ic_0dte: "IC", calendar_multiday: "CAL", undefined_risk_0dte: "NKD
 // way the Scriptable widget's 16pt rows did -- and why the group rides on the
 // row as a tag instead. Heading rows would also make the GROUPS themselves
 // items that small and medium must reach, and they cannot.
-const fleetBoard = (groups, L, h) => {
+const fleetBoard = (groups, L, h, page) => {
   const out = [];
-  (groups || []).forEach(g => (g.rows || []).forEach(r => out.push(
+  let n = 0;
+  // The tag is drawn on the FIRST row of its group only. It repeats down a
+  // column where the value changes three times in ten, so printing it on
+  // every row is noise -- and the rows are ordered by group, so a blank cell
+  // reads as "the same as above". The blank keeps the slot, so nothing moves,
+  // and every row still NAMES its group to VoiceOver.
+  (groups || []).forEach(g => (g.rows || []).forEach((r, i) => {
+    // The running index must advance for EVERY row, so it cannot live inside
+    // the short-circuit that decides whether the tag is drawn.
+    const first = i === 0 || (n % Math.max(1, page)) === 0;
+    n += 1;
+    out.push(
     HStack({ height: h, maxWidth: "infinity", spacing: 6, align: "center",
       label: (r.name || r.id) + ", " + (g.label || "") + ", " + (g.pnl_shape || "")
         + (r.live ? ", the live seat" : "") + ", " + (r.days || 0) + " days, "
         + money(r.today, L) + " today, " + money(r.lifetime, L) + " lifetime" },
-      second(TAG[g.id] || "—", 13, { color: muted, width: TAGW, fixedSize: true, frameAlign: "leading" }),
+      // ... and ALSO on the first row of every page. The host turns the
+      // pages, so without this a page that opens mid-group opens on a blank
+      // cell and the reader has no way back to which group they are in.
+      second(first ? (TAG[g.id] || "—") : "", 13,
+        { color: muted, width: TAGW, fixedSize: true, frameAlign: "leading" }),
       // The live seat is marked by WEIGHT and hue together, never hue alone:
       // a tinted Home Screen strips the hue and would lose it.
       t(r.name || r.id, 13, r.live ? "semibold" : "regular",
         { ...LEFT, color: r.live ? accent : "#FFFFFF" }),
       t(money(r.today, L), 13, "regular", { color: hue(r.today), width: COL_T,
         textAlign: "trailing", frameAlign: "trailing", monospacedDigit: true, privacy: true }),
-      t(money(r.lifetime, L), 13, "regular", { color: hue(r.lifetime), width: COL_L,
-        textAlign: "trailing", frameAlign: "trailing", monospacedDigit: true, privacy: true })))));
+      t(money(r.lifetime, L), 13, "regular", { color: QUIET, width: COL_L,
+        textAlign: "trailing", frameAlign: "trailing", monospacedDigit: true, privacy: true })));
+  }));
   return out;
 };
 
@@ -242,7 +261,7 @@ widget = {
       HStack({ align: "bottom", spacing: 8, height: 34, ...LEFT }, hero(28)),
       legend(15, { padding: { bottom: 6 } }));
 
-    const board = List({ id: "fleet", spacing: 0 }, fleetBoard(gs, L, rowH));
+    const board = List({ id: "fleet", spacing: 0 }, fleetBoard(gs, L, rowH, fit));
 
     const past = VStack({ align: "leading", spacing: 8, ...LEFT },
       second("Each of the last sessions", 13, { color: muted }),
