@@ -83,7 +83,33 @@ async def get_widget_data():
     entries = state.get("entries", [])
     completed = state.get("entries_completed", 0)
     total_stops = state.get("call_stops_triggered", 0) + state.get("put_stops_triggered", 0)
-    net_pnl = state.get("total_realized_pnl", 0) - state.get("total_commission", 0)
+
+    # Today's P&L comes from the dashboard's OWN summary builder, never from a
+    # second calculation here.
+    #
+    # 2026-12-16: this line used to be
+    #     net_pnl = total_realized_pnl - total_commission
+    # which DROPS two components the web dashboard includes:
+    #
+    #   * `unrealized_pnl` — credit already collected on a side that is still
+    #     open. A short side that has not been stopped is carrying its full
+    #     credit toward expiry, so omitting it understates the day by exactly
+    #     that credit. The error is SYSTEMATICALLY NEGATIVE and largest while
+    #     positions are open, i.e. all session, converging to 0 only at
+    #     settlement. Measured on variant G at 12:58 ET: widget -$468.05
+    #     against the web dashboard's -$190.55, a $277.50 gap, on a day the
+    #     phone therefore reported as 2.5x worse than it was.
+    #   * `unattributed_pnl` — P&L from a failed entry that never became a
+    #     position. 0 most days; +$5,995 on 2026-09-24.
+    #
+    # Same defect class as the ~$1,966 lifetime-card drift of 2026-07-22 and
+    # the EntryCard sign reversal of 2026-12-03: a parallel re-implementation
+    # of a number the dashboard already computes. Reuse, don't re-derive.
+    from dashboard.backend.routers.variants import _summary_from_state
+    summary_live = _summary_from_state(state) or {}
+    net_pnl = summary_live.get("net_pnl", 0.0)
+    unrealized = summary_live.get("unrealized_pnl", 0.0)
+    unattributed = summary_live.get("unattributed_pnl", 0.0)
     credit = state.get("total_credit_received", 0)
     bot_state = state.get("state", "Unknown")
 
@@ -136,6 +162,11 @@ async def get_widget_data():
         "status": bot_state.lower(),
         "market_open": market.get("is_open", False),
         "net_pnl": round(net_pnl, 2),
+        # Realized-only, exposed separately so the tile can show how much of
+        # the day is still open rather than implying it is all locked in.
+        "realized_pnl": round(state.get("total_realized_pnl", 0), 2),
+        "unrealized_pnl": round(unrealized, 2),
+        "unattributed_pnl": round(unattributed, 2),
         "gross_pnl": round(state.get("total_realized_pnl", 0), 2),
         "credit": round(credit, 2),
         "commission": round(state.get("total_commission", 0), 2),
@@ -271,16 +302,21 @@ def _variant_today_pnl(vid: str) -> float:
 
     daily_summaries is only written at settlement, so during the session it
     carries yesterday — reading it here would show a stale number all day on
-    the one view meant to be glanceable. Mirrors the live-seat calculation in
-    get_widget_data above.
+    the one view meant to be glanceable.
+
+    2026-12-16: this carried the SAME realized-only defect as the live-seat
+    endpoint (see get_widget_data), so every row of the fleet board understated
+    its variant for the whole session, not just the live seat. It now routes
+    through the dashboard's own summary builder, which is the single definition
+    of "today's P&L" on this project.
     """
     try:
         from dashboard.backend.services.variant_readers import state_file_for
+        from dashboard.backend.routers.variants import _summary_from_state
         import json as _json
         with open(state_file_for(vid)) as fh:
             st = _json.load(fh)
-        return round(float(st.get("total_realized_pnl", 0) or 0)
-                     - float(st.get("total_commission", 0) or 0), 2)
+        return round(float((_summary_from_state(st) or {}).get("net_pnl", 0.0) or 0.0), 2)
     except Exception:  # noqa: BLE001
         return 0.0
 
