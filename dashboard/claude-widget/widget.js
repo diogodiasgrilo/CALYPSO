@@ -38,7 +38,7 @@ const GAIN = "#7EE8C7", LOSS = "#FFB0A3", TRACK = "#FFFFFF2E", FLAT = "#FFFFFF59
 
 const nf = (locale, o) => new Intl.NumberFormat(locale, o);
 // At most 4 significant digits in a hero, so dollars, never cents.
-const amount = (v, locale) => (v >= 10000
+const amount = (v, locale) => (v >= 100000
   ? nf(locale, { maximumFractionDigits: 1 }).format(v / 1000) + "k"
   : nf(locale, { maximumFractionDigits: 0 }).format(v));
 const money = (v, locale) => (typeof v !== "number" ? "—"
@@ -87,24 +87,43 @@ const sessions = (spark, w, h) => {
 // A group's tag, short enough to repeat on EVERY row. The group rides on the
 // row rather than on a spacer heading above it: ten rows page in two, where
 // fourteen would page in three, and nothing is grouped by position alone.
-const TAG = { ic_0dte: "IC", calendar_multiday: "CAL", undefined_risk_0dte: "NAKED", long_gamma_0dte: "LONG" };
+// THE BOARD is a hand-built table, not a List. A List is the right primitive
+// for a run of items you act on, but it floors rows at 32pt -- which caps a
+// large tile at six rows and pages the other four. The widget this replaced
+// fitted all ten, their groups, a sparkline each and a lifetime column into
+// the same tile, so the floor, not the information, had to give.
+const COL_T = 56, COL_L = 68, TAGW = 34;
+const TAG = { ic_0dte: "IC", calendar_multiday: "CAL", undefined_risk_0dte: "NKD", long_gamma_0dte: "LNG" };
 
-// One font size across the row, and no slot before the tag: the rows then
-// start exactly where the Header does. The live seat is marked by WEIGHT and
-// hue together, never by hue alone -- a tinted Home Screen strips the hue.
-const fleet = (groups, L, h) => {
-  const rows = [];
-  (groups || []).forEach(g => (g.rows || []).forEach(r => rows.push(
+// A List is not a choice: items a large family shows must be REACHABLE from a
+// small one, and only a List pages. That fixes rows at 32pt or more, which is
+// why ten rows and four spelt-out group headings cannot share one screen the
+// way the Scriptable widget's 16pt rows did -- and why the group rides on the
+// row as a tag instead. Heading rows would also make the GROUPS themselves
+// items that small and medium must reach, and they cannot.
+const fleetBoard = (groups, L, h) => {
+  const out = [];
+  (groups || []).forEach(g => (g.rows || []).forEach(r => out.push(
     HStack({ height: h, maxWidth: "infinity", spacing: 6, align: "center",
-      label: (r.name || r.id) + ", " + (g.label || "") + (r.live ? ", live seat" : "")
-        + ", " + money(r.today, L) + " today" },
-      second(TAG[g.id] || "—", 15, { color: muted, width: 58, fixedSize: true, frameAlign: "leading" }),
-      t(r.name || r.id, 15, r.live ? "semibold" : "regular",
+      label: (r.name || r.id) + ", " + (g.label || "") + ", " + (g.pnl_shape || "")
+        + (r.live ? ", the live seat" : "") + ", " + (r.days || 0) + " days, "
+        + money(r.today, L) + " today, " + money(r.lifetime, L) + " lifetime" },
+      second(TAG[g.id] || "—", 13, { color: muted, width: TAGW, fixedSize: true, frameAlign: "leading" }),
+      // The live seat is marked by WEIGHT and hue together, never hue alone:
+      // a tinted Home Screen strips the hue and would lose it.
+      t(r.name || r.id, 13, r.live ? "semibold" : "regular",
         { ...LEFT, color: r.live ? accent : "#FFFFFF" }),
-      t(money(r.today, L), 15, "regular", { color: hue(r.today), width: 78,
+      t(money(r.today, L), 13, "regular", { color: hue(r.today), width: COL_T,
+        textAlign: "trailing", frameAlign: "trailing", monospacedDigit: true, privacy: true }),
+      t(money(r.lifetime, L), 13, "regular", { color: hue(r.lifetime), width: COL_L,
         textAlign: "trailing", frameAlign: "trailing", monospacedDigit: true, privacy: true })))));
-  return rows;
+  return out;
 };
+
+const headCols = n => HStack({ spacing: 6, height: 18, maxWidth: "infinity" },
+  second(n + " strategies", 13, { ...LEFT }),
+  second("today", 13, { color: muted, width: COL_T, textAlign: "trailing", frameAlign: "trailing", fixedSize: true }),
+  second("lifetime", 13, { color: muted, width: COL_L, textAlign: "trailing", frameAlign: "trailing", fixedSize: true }));
 
 widget = {
   layout: 2,
@@ -170,8 +189,8 @@ widget = {
     const hero = fs => HStack({ spacing: 6 },
       t(money(d.net, L), fs, "bold", { color: hue(d.net), contentTransition: "numericText",
         accentable: true, privacy: true }), caret(d.net));
-    const legend = fs => second(money(locked, L) + " locked · " + open, fs,
-      { color: muted, privacy: true, ...LEFT });
+    const legend = (fs, o = {}) => second(money(locked, L) + " locked · " + open, fs,
+      { color: muted, privacy: true, ...LEFT, ...o });
     const tally = fs => second((d.entries ?? 0) + (d.entries === 1 ? " entry · " : " entries · ")
       + (d.stops ?? 0) + (d.stops === 1 ? " stop" : " stops") + (s.when ? " · " + s.when : ""),
       fs, { color: muted, ...LEFT });
@@ -198,29 +217,32 @@ widget = {
     // large and up: the seat compressed to a strip, then the fleet beneath it.
     const wide = f === "extraWide", xl = f === "extraLarge";
     const bw = wide ? (cw - 32) / 2 : cw;
-    // Rows are sized so WHOLE rows fill the room left over: a leftover band
-    // makes the host shrink the rows to squeeze one more in, half-drawn.
-    // The label row is as tall as the refresh button in it (32), not as tall
-    // as its own 13pt text -- which is what made the first estimate 15pt short
-    // and left a band the host tried to squeeze another half-row into.
-    const area = (ctx.height - 40) - (125 + (xl || wide ? 20 : 0));
-    const rowH = Math.min(56, Math.max(32, Math.floor(area / Math.max(1, Math.floor(area / 32)))));
-    const rows = fleet(s.groups, L, rowH);
+    const gs = s.groups || [];
+    const nRows = gs.reduce((n, g) => n + (g.rows || []).length, 0);
+    // Give the table every point the head does not need, then share it out
+    // across the rows. The group headings and the rules between them are
+    // subtracted first, so a fleet that grows a group still fits.
+    // Head (52) + the legend (18) + the column line (18) + the arrows' own
+    // line (24).
+    // Whole rows must fill what is left or the host shrinks them to squeeze
+    // in a half-drawn extra.
+    const area = (ctx.height - 40) - 52 - 24 - 18 - 24;
+    const fit = Math.max(1, Math.min(12, Math.floor(area / 32)));
+    const rowH = Math.min(56, Math.max(32, Math.floor(area / fit)));
 
-    // The legend gets a line of its own here. Beside a 34pt hero it ran out
-    // of room and ended in dots -- and a tile that truncates its own
-    // reconciliation is the defect this widget exists to correct.
-    const strip = VStack({ align: "leading", spacing: 4, ...LEFT },
-      HStack({ align: "center", spacing: 8, maxWidth: "infinity" },
-        label(13), Spacer({ minLength: 0 }),
-        t(money(seat.lifetime, L) + " lifetime", 13, "regular",
-          { color: hue(seat.lifetime), privacy: true, fixedSize: true }),
-        again("trailing")),
-      hero(34), split(locked, d.unrealized, bw, 8), xl || wide ? legend(13) : null);
+    // The head is two lines, not four: the table below needs every point. The
+    // refresh button is LAID OVER the corner rather than placed in a row, so
+    // its 32pt height cannot set the height of a 20pt line.
+    // One size per line, so "HYDRA" and the seat's name are one Text.
+    const strip = VStack({ align: "leading", spacing: 0, ...LEFT },
+      HStack({ align: "center", spacing: 6, maxWidth: "infinity", height: 18,
+        padding: { trailing: 34 } },
+        t("HYDRA · " + name, 15, "semibold", { ...LEFT, minScale: 0.8 }),
+        second((s.when || "").replace("market ", ""), 15, { color: muted, fixedSize: true })),
+      HStack({ align: "bottom", spacing: 8, height: 34, ...LEFT }, hero(28)),
+      legend(15, { padding: { bottom: 6 } }));
 
-    const board = List({ id: "fleet", spacing: 0 },
-      Header({ height: 30 }, second(rows.length + " strategies · 4 groups", 13,
-        { ...LEFT, minScale: 0.7 })), rows);
+    const board = List({ id: "fleet", spacing: 0 }, fleetBoard(gs, L, rowH));
 
     const past = VStack({ align: "leading", spacing: 8, ...LEFT },
       second("Each of the last sessions", 13, { color: muted }),
@@ -233,11 +255,14 @@ widget = {
     // iPad landscape is the one place both layers fit side by side.
     if (wide) return VStack(col, HStack({ spacing: 32, align: "top", ...FULL },
       VStack({ align: "leading", spacing: 16, width: bw, maxHeight: "infinity" },
-        strip, Spacer({ minLength: 0 }), past, total),
-      VStack({ align: "leading", spacing: 8, width: bw, maxHeight: "infinity" }, board)));
+        strip, split(locked, d.unrealized, bw, 8), Spacer({ minLength: 0 }), past, total),
+      VStack({ align: "leading", spacing: 8, width: bw, maxHeight: "infinity" },
+        headCols(nRows), board)));
 
-    return VStack(col,
-      VStack({ align: "leading", padding: { bottom: 6 }, ...LEFT }, strip), board);
+    // The refresh button is laid over the corner, not placed in a row: in a
+    // row its 32pt height would set the height of an 18pt line.
+    return VStack(col, ZStack({ align: "topTrailing", maxWidth: "infinity" },
+      strip, again("topTrailing")), headCols(nRows), board);
   },
 
   lockScreen: {

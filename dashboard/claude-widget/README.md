@@ -35,6 +35,18 @@ Scriptable widget suffered for ten weeks after the 2026-08-03 account migration.
    why `/api/widget/fleet` refuses to produce a global ranking, and why the
    only lifetime on the tile is the seat's own.
 
+   ⚠️ **The Claude runtime floors List rows at 32pt**, and the fleet *must*
+   be a `List`: the checker rejects a hand-built table both as "19 lines of
+   text outside a List in large. At most 16" and as a reach fault — items a
+   large family shows have to be reachable from a small one, and only a List
+   pages. The Scriptable widget it replaced used ~16pt rows and fitted all ten
+   rows, four spelt-out group headings, a sparkline each and a lifetime column
+   on one screen. That density is **not reachable here**. The width is spent
+   instead: tag, name, today, lifetime. Large shows 6 of 10 and pages; extra
+   large shows all ten. Spelt-out group headings are impossible for a second
+   reason — heading rows make the GROUPS themselves items small and medium
+   must reach, which they cannot.
+
    ⚠️ The first cut of this widget dropped the fleet from **every** family,
    on the strength of a layout-checker "reach" fault that only ever argued
    against putting ten rows on a 162pt tile. That silently removed what the
