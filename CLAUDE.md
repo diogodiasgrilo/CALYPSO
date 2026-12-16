@@ -726,15 +726,45 @@ overwrites the paper credentials the live seat is trading on. Procedure:
 > both seats, all eight guards clear, `bl` demoted first). The four items below were the 2026-12-07
 > preparation and all remain in force — the two-key gate, GH1-GH11, the G-1 split and the flip scripts.
 > ✅ **G placed its first real orders on 2026-12-15 and the seat works** — 2 entries, 2 stops, 2 sides
-> held to expiry, **net ≈ +$293**, 0 errors, 0 restarts, peak margin ~1%. Two findings outrank the P&L:
-> **(a) both stops filled BETTER than our own marketable limit** ($6.70 vs a $7.10 limit; $2.45 vs
-> $2.55), against a dry-run record of **113 of 113 filling worse** — so the sim's stop pessimism is not
-> being confirmed, though **ENTRY fills still have no live benchmark and that is where G's edge lives**
-> (~$38/entry on a ~$468 credit). **(b) A GH7 breach: an untracked naked short sat on the account ~12
-> minutes** (see the ORDER-010 note below). ⚠️ **The day's sign was decided inside sampling noise** —
-> the short put expired worthless by **~0.3 points** (SPX 6895.28 against strike 6895), and one point
-> is $100 here. Do not read one profitable session as validation; the dry-run record remains **not**
-> evidence about live execution.
+> ran to settlement, **net +$169.10** (settled, `daily_summaries`), 0 errors, 0 restarts, peak margin
+> ~1%. Two findings outrank the P&L: **(a) both stops filled BETTER than our own marketable limit**
+> ($6.70 vs a $7.10 limit; $2.45 vs $2.55), against a dry-run record of **113 of 113 filling worse** —
+> so the sim's stop pessimism is not being confirmed, though **ENTRY fills still have no live benchmark
+> and that is where G's edge lives** (~$38/entry on a ~$468 credit). **(b) A GH7 breach: an untracked
+> naked short sat on the account ~12 minutes** (see the ORDER-010 note below).
+>
+> 🔴 **Corrected 2026-12-15 post-settlement: this said "net ≈ +$293" and "the short put expired
+> worthless by ~0.3 points (SPX 6895.28 against strike 6895)". BOTH ARE WRONG, and they were wrong in
+> the same way — a pre-bell TICK was read as the close.** E#2's short put **settled ITM by 1.24 points**
+> and cost **$124**, which the bot logged correctly and in full at 22:00:40:
+> `Entry #2 put side settled ITM (SPX=6893.76 vs short 6895, 1.24pt intrinsic): booking $196.00
+> (credit $320.00 - settlement $124.00) — NOT a worthless expiry`. So E#2 realized **+$91**, not +$215,
+> and the day is **+$176.00 gross / +$169.10 net**. Nothing was misbooked — only my reading of it.
+>
+> 🔑 **The real finding is bigger than the $124: "the recorded intraday close" is NOT one number.**
+> Measured across the fleet for the SAME session, each process having sampled its own last tick before
+> the bell: **`c`/`g`/`gf` 6893.48 · `b` 6895.28 · `bl` 6895.90 · `f` 6896.01** — a **2.53-point spread**,
+> and **the short strike 6895 fell INSIDE it**. Ask `bl` and the leg expired worthless; ask `g` and it
+> settled ITM. One point is $100 here, so on this day **which process you asked decided the sign of
+> ~$124–152 on that leg**.
+>
+> ⚠️ **This is a weakness in the SETTLEMENT-SPX GUARD's FALLBACK, not in the guard.** The guard
+> correctly rejected the frozen after-hours $6,984.58 at 16:30, 18:00 and 20:00 — but each of those
+> lines states it is "using the RECORDED close **$6895.28**", and settlement at 22:00 then used a live
+> **$6893.76** (by then the quote was fresh and within tolerance, so the guard passed and never
+> fired). That is defensible behaviour — a 22:00 live read is likelier than a tick taken 9 seconds
+> before the bell — but **the log asserted a price that was not the one used**, which is this file's
+> own "log lines must DERIVE, not assert" defect class.
+>
+> **Deliberately NOT fixed tonight.** Sampling the close at the bell, or settling from an official
+> settlement print, is the right fix and lands in `strategy.py` — ECONOMIC to
+> `scripts/measurement_clock.py`, so it resets the strict clean-day streak that gates real money.
+> Bundle it. **Until then, do not read any single variant's `spx_close` as the session's close**, and
+> expect a 0DTE strike within ~2.5 points of the close to be decided by sampling rather than by the
+> market.
+>
+> Do not read one profitable session as validation; the dry-run record remains **not** evidence about
+> live execution.
 >
 > 🔴 **ORDER-010 recurred on day 1, at 1 contract, and the monotonic-fill guard is BLIND to this
 > variant.** E#2's put placed in two rungs; rung 1 was cancelled reading `0/1 filled` and **had
