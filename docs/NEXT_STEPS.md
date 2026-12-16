@@ -198,6 +198,13 @@ fired correctly and unprompted.
   override, not a shared one.
 - **Open:** re-measure the position-read lag and correct every doc that quotes ~20s.
 - **Watch:** whether a second GH7 breach appears. One is an incident; two is a halt conversation.
+- **DECIDED 2026-12-15 — fleet composition: keep D, H and `gf` running.** A retire-or-keep case was
+  put to the operator on all three (D significantly negative and dry-run-locked NO-GO; H has placed
+  nothing since 2026-09-25; `gf` is a redundant copy of G until its first unique observation on
+  2027-01-27) and the answer was **keep them**. So **do not re-raise retirement** without a new
+  reason — the known arguments are the ones already on file and they were heard. The standing costs
+  are accepted: a 10th process on a rate gate that measured 72% of 62,946 calls waiting, and
+  `gf`'s `api_pacing_multiplier: 4.0` is the mitigation for exactly that.
 
 ---
 
