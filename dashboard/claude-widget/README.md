@@ -26,11 +26,21 @@ Scriptable widget suffered for ten weeks after the 2026-08-03 account migration.
    commission sat outside both parts; rounding each part separately left it a
    further dollar out. This widget exists because a number was wrong, so its
    own arithmetic has to close.
-2. **It is the LIVE SEAT, not a fleet board.** Ten strategies sit in four
-   comparability groups that do not share a P&L axis. A paged list on a 162pt
-   tile invites reading down one column — the global ranking
-   `/api/widget/fleet` documents a refusal to produce. A fleet view belongs in
-   a separate widget with its own grouping.
+2. **The fleet is shown, but never ranked across groups.** Ten strategies sit
+   in four comparability groups that do not share a P&L axis, so every row
+   carries its group tag (`IC`, `CAL`, `NAKED`, `LONG`), rows are ordered by
+   group with the live seat's group first, and the rows carry **today only**.
+   Lifetime across groups is the most misleading number in this system —
+   different eras, different position sizes, nine of ten simulated — which is
+   why `/api/widget/fleet` refuses to produce a global ranking, and why the
+   only lifetime on the tile is the seat's own.
+
+   ⚠️ The first cut of this widget dropped the fleet from **every** family,
+   on the strength of a layout-checker "reach" fault that only ever argued
+   against putting ten rows on a 162pt tile. That silently removed what the
+   old Scriptable widget's medium and large families existed to show. The
+   division is: **small and medium are the seat; large and extra large add the
+   fleet** — a larger family adds a layer, it is not the small one enlarged.
 
 ## Rebuilding / changing it
 
