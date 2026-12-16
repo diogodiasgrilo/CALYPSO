@@ -1,13 +1,19 @@
-// HYDRA — the live seat, from the dashboard's aggregate-only public feed.
+// HYDRA — the live seat and the fleet behind it, from the dashboard's
+// aggregate-only public feed.
+//
 // The motif: ONE capsule split into what is locked in and what is still open.
 // That split is the point: reading only the locked part is what made the old
 // widget show -$496 on a day that was -$156.
 //
-// Deliberately NOT a fleet board. Ten strategies in four comparability groups
-// do not share a P&L axis (credit, net debit, naked risk, long gamma), and a
-// paged list on a phone invites reading straight down one column of numbers --
-// the global ranking the fleet API itself refuses to produce. The dashboard
-// has group-scoped views for that; this tile is the seat placing real orders.
+// Each family is a LAYER, not the same tile resized. small and medium are the
+// seat placing real orders -- the number you glance at. large and extraLarge
+// add the fleet: all ten strategies, every row tagged with its comparability
+// group, ordered by group and never ranked across them.
+//
+// The rows carry TODAY and not lifetime, deliberately. Lifetime across groups
+// is the most misleading number in this system -- different eras, different
+// position sizes, nine of ten simulated -- so the only lifetime on the tile is
+// the seat's own. That is why the fleet API refuses to produce a global rank.
 
 const FEED = "https://domytrade.com/api/public/widget";
 const FULL = { maxWidth: "infinity", maxHeight: "infinity" };
@@ -36,6 +42,7 @@ const amount = (v, locale) => (v >= 10000
   ? nf(locale, { maximumFractionDigits: 1 }).format(v / 1000) + "k"
   : nf(locale, { maximumFractionDigits: 0 }).format(v));
 const money = (v, locale) => (typeof v !== "number" ? "—"
+  : v === 0 ? "$0"
   : (v < 0 ? "−" : "+") + "$" + amount(Math.abs(v), locale));
 const hue = v => (typeof v !== "number" || v === 0 ? gray : v > 0 ? GAIN : LOSS);
 const caret = v => Icon(typeof v === "number" && v !== 0 ? (v > 0 ? "caret-up" : "caret-down") : "minus",
@@ -77,9 +84,31 @@ const sessions = (spark, w, h) => {
             height: Math.max(bw, Math.round(Math.abs(v) / span * half)) }) : null)))));
 };
 
+// A group's tag, short enough to repeat on EVERY row. The group rides on the
+// row rather than on a spacer heading above it: ten rows page in two, where
+// fourteen would page in three, and nothing is grouped by position alone.
+const TAG = { ic_0dte: "IC", calendar_multiday: "CAL", undefined_risk_0dte: "NAKED", long_gamma_0dte: "LONG" };
+
+// One font size across the row, and no slot before the tag: the rows then
+// start exactly where the Header does. The live seat is marked by WEIGHT and
+// hue together, never by hue alone -- a tinted Home Screen strips the hue.
+const fleet = (groups, L, h) => {
+  const rows = [];
+  (groups || []).forEach(g => (g.rows || []).forEach(r => rows.push(
+    HStack({ height: h, maxWidth: "infinity", spacing: 6, align: "center",
+      label: (r.name || r.id) + ", " + (g.label || "") + (r.live ? ", live seat" : "")
+        + ", " + money(r.today, L) + " today" },
+      second(TAG[g.id] || "—", 15, { color: muted, width: 58, fixedSize: true, frameAlign: "leading" }),
+      t(r.name || r.id, 15, r.live ? "semibold" : "regular",
+        { ...LEFT, color: r.live ? accent : "#FFFFFF" }),
+      t(money(r.today, L), 15, "regular", { color: hue(r.today), width: 78,
+        textAlign: "trailing", frameAlign: "trailing", monospacedDigit: true, privacy: true })))));
+  return rows;
+};
+
 widget = {
   layout: 2,
-  initialState: { seat: null, today: null, when: "", at: 0 },
+  initialState: { seat: null, today: null, groups: null, when: "", at: 0 },
   refreshMinutes: 15,
   async load(ctx) {
     const res = await fetch(FEED);
@@ -89,6 +118,18 @@ widget = {
     if (!d || typeof d !== "object" || !d.today) throw new Error("the HYDRA feed sent no session data");
     ctx.state.seat = d.seat && d.seat.id ? d.seat : null;
     ctx.state.today = d.today;
+    // Cap the board in load(), not in render(): a List is capped at 40 rows
+    // and the tree at 400 nodes, and a fleet that grew past either would be
+    // refused by the iPhone outright rather than merely paged.
+    let room = 40;
+    const gs = (Array.isArray(d.groups) ? d.groups : []).slice();
+    gs.sort((x, y) => ((y.rows || []).some(r => r.live) ? 1 : 0)
+      - ((x.rows || []).some(r => r.live) ? 1 : 0));
+    ctx.state.groups = gs.map(g => {
+      const rows = (g.rows || []).slice(0, Math.max(0, room));
+      room -= rows.length;
+      return { id: g.id, label: g.label, rows };
+    }).filter(g => g.rows.length);
     // What the market is doing, in the fewest words that stay true after dark.
     // "... 3 stops · open" reads as "3 stops open", so the market is named.
     ctx.state.when = d.market_open ? (d.next_entry ? "next " + d.next_entry : "market open")
@@ -154,42 +195,49 @@ widget = {
       split(locked, d.unrealized, cw, 12),
       VStack({ align: "leading", spacing: 6, padding: { top: 8 } }, legend(15), age || tally(13)));
 
-    // Large adds each past session's own result; extraLarge adds the curve.
-    const xl = f === "extraLarge", wide = f === "extraWide";
+    // large and up: the seat compressed to a strip, then the fleet beneath it.
+    const wide = f === "extraWide", xl = f === "extraLarge";
     const bw = wide ? (cw - 32) / 2 : cw;
-    const head = VStack({ align: "leading", spacing: 0, ...LEFT },
-      HStack({ align: "top", spacing: 12, maxWidth: "infinity" },
-        VStack({ align: "leading", spacing: 2, ...LEFT }, label(15), hero(48)), again("topTrailing")),
-      VStack({ align: "leading", spacing: 6, padding: { top: 12 } },
-        split(locked, d.unrealized, bw, 12), legend(15), tally(13), age));
+    // Rows are sized so WHOLE rows fill the room left over: a leftover band
+    // makes the host shrink the rows to squeeze one more in, half-drawn.
+    // The label row is as tall as the refresh button in it (32), not as tall
+    // as its own 13pt text -- which is what made the first estimate 15pt short
+    // and left a band the host tried to squeeze another half-row into.
+    const area = (ctx.height - 40) - (125 + (xl || wide ? 20 : 0));
+    const rowH = Math.min(56, Math.max(32, Math.floor(area / Math.max(1, Math.floor(area / 32)))));
+    const rows = fleet(s.groups, L, rowH);
+
+    // The legend gets a line of its own here. Beside a 34pt hero it ran out
+    // of room and ended in dots -- and a tile that truncates its own
+    // reconciliation is the defect this widget exists to correct.
+    const strip = VStack({ align: "leading", spacing: 4, ...LEFT },
+      HStack({ align: "center", spacing: 8, maxWidth: "infinity" },
+        label(13), Spacer({ minLength: 0 }),
+        t(money(seat.lifetime, L) + " lifetime", 13, "regular",
+          { color: hue(seat.lifetime), privacy: true, fixedSize: true }),
+        again("trailing")),
+      hero(34), split(locked, d.unrealized, bw, 8), xl || wide ? legend(13) : null);
+
+    const board = List({ id: "fleet", spacing: 0 },
+      Header({ height: 30 }, second(rows.length + " strategies · 4 groups", 13,
+        { ...LEFT, minScale: 0.7 })), rows);
 
     const past = VStack({ align: "leading", spacing: 8, ...LEFT },
       second("Each of the last sessions", 13, { color: muted }),
       sessions(seat.spark, bw, 92));
 
-    const curve = VStack({ align: "leading", spacing: 8, ...LEFT },
-      second("Lifetime · " + (seat.days || 0) + (seat.days === 1 ? " day" : " days"), 13, { color: muted }),
-      Chart({ type: "line", data: (seat.spark || []).length > 1 ? seat.spark : [0, 0], color: accent,
-        lineWidth: 3, smooth: true, fill: { from: 0.25, to: 0 }, mark: { at: -1, dot: 8 },
-        xAxis: false, yAxis: false, height: 104, maxWidth: "infinity", privacy: true }));
-
-    const total = t(money(seat.lifetime, L) + " lifetime", 17, "semibold",
+    const total = t(money(seat.lifetime, L) + " lifetime · " + (seat.days || 0)
+      + (seat.days === 1 ? " day" : " days"), 15, "semibold",
       { color: hue(seat.lifetime), privacy: true, ...LEFT });
 
+    // iPad landscape is the one place both layers fit side by side.
     if (wide) return VStack(col, HStack({ spacing: 32, align: "top", ...FULL },
       VStack({ align: "leading", spacing: 16, width: bw, maxHeight: "infinity" },
-        head, Spacer({ minLength: 0 }), past, total),
-      VStack({ align: "leading", spacing: 16, width: bw, maxHeight: "infinity" },
-        curve, Spacer({ minLength: 0 }))));
+        strip, Spacer({ minLength: 0 }), past, total),
+      VStack({ align: "leading", spacing: 8, width: bw, maxHeight: "infinity" }, board)));
 
-    // The Spacer goes AFTER the blocks, not before them: ahead of the content
-    // it opened a dead band through the middle of extraLarge. Slack belongs at
-    // the foot, under the last block, where it reads as margin.
-    return VStack(col, head,
-      VStack({ align: "leading", spacing: 16, padding: { top: 16 }, ...LEFT },
-        xl ? curve : null, past),
-      Spacer({ minLength: 0 }),
-      VStack({ padding: { top: 16 }, ...LEFT }, total));
+    return VStack(col,
+      VStack({ align: "leading", padding: { bottom: 6 }, ...LEFT }, strip), board);
   },
 
   lockScreen: {
