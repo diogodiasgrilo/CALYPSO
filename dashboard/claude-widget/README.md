@@ -18,6 +18,22 @@ which is correctly gated behind `X-Widget-Token` and would return
 `{"detail":"Not authenticated"}` forever — the exact silent failure the
 Scriptable widget suffered for ten weeks after the 2026-08-03 account migration.
 
+## Design posture: Apple-plain, not branded
+
+System background and label colours, **one content rail** (every line starts
+at the same x), and colour ONLY where it carries meaning — the day's figure,
+plus blue on the live seat's name. `lifetime` keeps its sign and gives up its
+hue. There is no caret beside the hero: the minus sign already carries the
+direction and, unlike a hue, it survives a tinted Home Screen.
+
+An earlier build was a saturated teal tile with a 34pt group-tag gutter
+(`NKD`, `LNG`). It was coherent but unmistakably third-party, and the gutter
+put the row names 34pt right of every heading above them. Kept only in git
+history.
+
+The refresh button stays despite Apple having no such control, because the
+builder requires one on any widget that loads data from medium up.
+
 ## Two invariants worth not breaking
 
 1. **The parts must sum to the headline.** `locked` is derived as
