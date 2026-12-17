@@ -3895,23 +3895,41 @@ class MEICStrategy(abc.ABC):
                             order_id, snapshot, cancel_confirmed=bool(cancelled)
                         )
                     else:
-                        terminal, settled = (
-                            self._extract_filled_quantity(
-                                self._get_order_status(order_id)
-                            ),
-                            True,
-                        )
+                        status_after_cancel = self._get_order_status(order_id)
+                        terminal = self._extract_filled_quantity(
+                            status_after_cancel)
+                        # ORDER-010-PRICE (2026-12-17): this branch read the
+                        # count and nothing else, which is how variant g
+                        # stranded an untracked naked short on 2026-12-15 —
+                        # see _fill_price_contradicts_count for the sequence.
+                        # The status dict is already in hand, so the check is
+                        # free.
+                        contradicting_price = self._fill_price_contradicts_count(
+                            status_after_cancel, terminal)
+                        if contradicting_price is not None:
+                            logger.critical(
+                                f"  ORDER-010-PRICE: order {order_id} on "
+                                f"{leg_description} reports {terminal} filled "
+                                f"yet names avg fill price "
+                                f"${contradicting_price:.2f} — it HAS executed. "
+                                f"Refusing to place another rung against a "
+                                f"count the record itself contradicts."
+                            )
+                        settled = contradicting_price is None
                     confirmed = terminal if terminal is not None else snapshot
                     if not settled:
-                        # Never reached a terminal state: we cannot say what it
-                        # filled, so treat it exactly like a failed cancel
-                        # rather than re-placing against a live order.
+                        # Either it never reached a terminal state, or its
+                        # record contradicted its own count (ORDER-010-PRICE,
+                        # logged immediately above by whichever check caught
+                        # it). Both mean the same thing here: we cannot say
+                        # what it filled, so treat it exactly like a failed
+                        # cancel rather than re-placing against a live order.
                         logger.critical(
                             f"  ORDER-010-SETTLE: order {order_id} on "
-                            f"{leg_description} never reached a terminal state "
-                            f"after cancel — refusing to size a remainder from "
-                            f"an unsettled count (last seen {confirmed}/"
-                            f"{remaining})."
+                            f"{leg_description} did not yield a trustworthy "
+                            f"fill count after cancel — refusing to size a "
+                            f"remainder from an unsettled count (last seen "
+                            f"{confirmed}/{remaining})."
                         )
                         cancelled = False
                     if cancelled:
@@ -4207,6 +4225,23 @@ class MEICStrategy(abc.ABC):
                 status.get("status") or status.get("order_status") or ""
             ).strip().lower()
             if state in _TERMINAL_ORDER_STATUSES:
+                # ORDER-010-PRICE: a TERMINAL status is not enough when the
+                # record contradicts itself. A cancelled order that names an
+                # average fill price while reporting nothing filled HAS
+                # executed, and the monotonic clamp above cannot see it
+                # (nothing ever rose, so there is no high-water mark). Fail
+                # closed rather than hand the caller a zero to size from.
+                contradicting_price = self._fill_price_contradicts_count(
+                    status, last)
+                if contradicting_price is not None:
+                    logger.critical(
+                        f"  ORDER-010-PRICE: order {order_id} reports "
+                        f"{last} filled in a TERMINAL state ({state!r}) yet "
+                        f"names avg fill price ${contradicting_price:.2f} — "
+                        f"the count is contradicted by the record's own "
+                        f"price, so it cannot be trusted."
+                    )
+                    return (last, False)
                 return (last, True)
             time.sleep(self.ORDER_SETTLE_POLL_S)
         # No terminal status inside the budget. Accept a confirmed-dead order
@@ -4237,6 +4272,84 @@ class MEICStrategy(abc.ABC):
                 except (TypeError, ValueError):
                     continue
         return None
+
+    @staticmethod
+    def _extract_fill_price(status: dict) -> Optional[float]:
+        """ORDER-010-PRICE: best-effort average fill price from an order status.
+
+        Mirrors the key list in :func:`shared.ib_client._build_fill_result_dict`
+        so the two cannot disagree about where the price lives. Returns ``None``
+        when no usable, positive price field is present.
+        """
+        if not status:
+            return None
+        for key in ("avg_fill_price", "avgPrice", "average_price", "avgFillPrice"):
+            if key in status and status[key] is not None and status[key] != "":
+                try:
+                    price = float(status[key])
+                except (TypeError, ValueError):
+                    continue
+                if price > 0:
+                    return price
+        return None
+
+    @classmethod
+    def _fill_price_contradicts_count(cls, status: dict,
+                                      counted) -> Optional[float]:
+        """ORDER-010-PRICE: the price a zero-fill status says it filled at.
+
+        An order record that reports NO fill while naming an average fill
+        PRICE is self-contradictory, and the price is the half that cannot be
+        faked: IBKR does not invent one for an order that never executed.
+
+        🔴 THIS STRANDED AN UNTRACKED NAKED SHORT ON THE LIVE SEAT,
+        2026-12-15, variant g entry #2, Put 6895 / conid 953588952:
+
+            11:16:07  Attempt 1: LIMIT @ $3.30            (rung 1)
+            11:16:47  Cancelling working order 1760501598 (0/1 filled)
+            11:16:53  Attempt 2: LIMIT @ $3.20            (rung 2)
+            11:16:55  OK Filled Put 6895 1/1 @ avg $3.20   (booked ONE)
+                      ... the broker held TWO, avg $3.2339 ...
+            11:32:12  POS-003: expected -1, broker shows -2
+                      QTY-LEDGER: $323.39 of premium OUTSIDE the booked record
+
+        Order 1760501598 still reports ``filledQuantity: 0.0, totalSize: 0.0,
+        sizeAndFills: '0/0', Cancelled`` **while carrying ``avgPrice: '3.30'``**
+        — so the cancel at 11:16:47 was a faithful read of a record that lied,
+        and rung 2 doubled a position nothing was tracking. For ~17 minutes an
+        undefined-risk short sat on the account with no stop monitoring it.
+
+        Why the existing guards could not see it:
+
+        * The MONOTONIC rule in :meth:`_await_terminal_fill` needs a high-water
+          mark to preserve, and this order NEVER reports a non-zero count —
+          it goes 0 -> 0 -> Cancelled. There is nothing to clamp toward.
+        * ``_build_fill_result_dict``'s sibling guard keys on
+          ``status == "filled"``. This record says ``Cancelled``.
+        * The A2 position check read ``+0`` twice, including a deferred pass
+          120s later, because the IBKR position feed lagged (measured 2m40s
+          that day against the ~20s assumed elsewhere).
+
+        So the price is the only trustworthy signal in the record, and reading
+        it costs nothing: the status dict is already in hand at both call
+        sites, with no extra request and no extra waiting. (Contrast the
+        2026-11-14 scope decision, where breadth cost 255 extra six-second
+        waits on the thread the stop monitor shares. It does not here.)
+
+        This does NOT guess a quantity. A price proves *something* executed,
+        never how much, so the caller fails closed — refusing to size a
+        remainder or place another rung — and leaves the true count to
+        reconciliation, which is the detector that actually worked.
+
+        Returns the contradicting price, or ``None`` when the count is
+        positive (the price merely corroborates it) or absent.
+        """
+        try:
+            if counted is not None and int(counted) > 0:
+                return None
+        except (TypeError, ValueError):
+            pass
+        return cls._extract_fill_price(status)
 
     # cOID spellings IBKR uses across endpoints/versions. Mirrors
     # IBClient._find_order_by_coid, which cannot be called in broker mode
