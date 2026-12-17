@@ -90,6 +90,9 @@ class _Stub:
     ORDER_SETTLE_POLL_S = 0.01
     _extract_filled_quantity = staticmethod(MEICStrategy._extract_filled_quantity)
     _await_terminal_fill = MEICStrategy._await_terminal_fill
+    _extract_fill_price = staticmethod(MEICStrategy._extract_fill_price)
+    _fill_price_contradicts_count = classmethod(
+        MEICStrategy._fill_price_contradicts_count.__func__)
 
     def __init__(self, statuses):
         self._statuses = list(statuses)

@@ -9,6 +9,74 @@ Account: paper only on this branch. Saxo Bank has been removed end-to-end
 — see Version History 2.0.0-rc.1 and `docs/migration/HYDRA_STANDALONE_REWRITE_PLAN.md`.
 
 
+### 2026-12-17 — 🔴 **A CANCELLED ORDER REPORTING `0/0 filled` WHILE NAMING
+### `avgPrice: 3.30` STRANDED AN UNTRACKED NAKED SHORT ON THE LIVE SEAT FOR
+### ~17 MINUTES.** ORDER-010-PRICE. Variant G, 2026-12-15, entry #2.
+###
+###     11:16:07  Attempt 1: LIMIT @ $3.30                  (rung 1)
+###     11:16:47  Cancelling working order 1760501598 (0/1 filled)
+###     11:16:53  Attempt 2: LIMIT @ $3.20                  (rung 2)
+###     11:16:55  ✓ Filled Put 6895 1/1 @ avg $3.20          (booked ONE)
+###               ... the broker held TWO, avg cost $3.2339 ...
+###     11:32:12  POS-003: conid 953588952 expected -1, broker shows -2
+###               QTY-LEDGER: est $323.39 of premium OUTSIDE the booked record
+###
+### Order 1760501598 still reports, days later, `filledQuantity: 0.0,
+### totalSize: 0.0, sizeAndFills: '0/0', Cancelled` **while carrying
+### `avgPrice: '3.30'`** — it says it filled nothing AND names the price it
+### filled at. So the cancel at 11:16:47 was a faithful read of a record that
+### lied, and rung 2 doubled a position nothing was tracking. On an
+### undefined-risk seat that is a naked short with no stop monitoring it.
+###
+### **Why all three existing guards were structurally blind.**
+### * MONOTONIC (2026-11-10, `c43f4cfe`) preserves a high-water mark. This
+###   order NEVER reports a non-zero count — 0 → 0 → Cancelled — so there is
+###   no mark to preserve. The rule is not wrong; it has nothing to act on.
+### * `ib_client._build_fill_result_dict`'s sibling guard keys on
+###   `status == "filled"`. This record says `Cancelled`.
+### * The A2 position check read `+0` TWICE, including a deferred pass 120s
+###   later, because the IBKR position feed lagged — measured 2m40s that day
+###   against the ~20s assumed elsewhere in the docs.
+###
+### **Fix.** `_fill_price_contradicts_count` reads the one field in the record
+### that cannot be faked: IBKR does not invent an average fill price for an
+### order that never executed. Wired at the two sites that decide whether a
+### post-cancel count may be trusted — `_await_terminal_fill`'s terminal-status
+### return (the strict branch, a partial already banked) and the rung loop's
+### single-read path (the branch THIS incident took, nothing banked yet).
+###
+### It does **NOT** guess a quantity. A price proves something executed, never
+### how much, so both sites fail closed into machinery that already exists:
+### `settled=False` → ORDER-010-SETTLE → `cancelled=False` → L-C3, which
+### orphans the order, flattens any prior partial and aborts the leg for
+### reconciliation. Effect on the real incident: a CRITICAL at 11:16:50
+### instead of a HIGH at 11:32:12 — ~15 minutes earlier — and the broker left
+### at −1 instead of −2.
+###
+### **Scope is deliberately wide here and that is not a contradiction of the
+### 2026-11-14 decision.** That one narrowed `snapshot > 0` to
+### `filled_so_far > 0` because breadth cost 255 extra six-second waits on the
+### thread the stop monitor shares, against a measured 54s stop warning time.
+### This check costs nothing: the status dict is already in hand at both
+### sites, no extra request, no extra waiting. A positive count still short-
+### circuits it, so the monotonic fallback is untouched and an honest
+### zero-fill cancel (255 measured) still escalates to the next rung.
+###
+### ⚠️ **1 contract is NOT a defence against this class.** It arrived through
+### multi-RUNG pricing, not a partial fill — each rung requests a whole
+### contract — so sizing down does nothing. And **reconciliation remains the
+### working detector**: POS-003 caught it from cost-basis arithmetic ($3.2339
+### across two contracts cannot come from one fill), independent of any order
+### record. The 15-minute latency was its hourly interval plus a deliberate
+### 60s confirmation window, not a failure to look.
+###
+### Pinned by `tests/test_order010_price_contradiction_2026_12_17.py` (15
+### tests), which drives the REAL rung loop through `_place_option_order_ib`
+### rather than reimplementing it, and carries a control that removes only the
+### price field to prove ordinary entries still escalate. Mutation-verified
+### three ways: neutralising the helper fails 5 tests, removing only the
+### strict-branch check fails 1, removing only the rung-loop check fails 1.
+
 ### 2026-12-15 — 🔴 **THE LIVE SEAT PRINTED `$0` AS THE MAX LOSS OF AN
 ### UNBOUNDED STRUCTURE.** Found on variant G's FIRST REAL POSITION, hours
 ### after it took the live paper seat.
