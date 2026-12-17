@@ -209,7 +209,23 @@ def send_telegram(message: str, chat_id: str = None) -> bool:
     # Split long messages instead of truncating
     parts = _split_telegram_message(message)
 
-    all_sent = True
+    # A PARTIAL chunk delivery must NOT report total failure (2026-12-17).
+    #
+    # `all_sent` was ANDed across chunks, so a long message whose first chunk
+    # sent and second failed returned False. `process_alert` then raises
+    # AlertDeliveryFailed when every REQUESTED channel failed, the push answers
+    # non-2xx, and Pub/Sub redelivers — but a retry cannot resume mid-message.
+    # It re-sends the WHOLE alert, including the chunk already delivered. That
+    # is precisely the 2026-11-11 duplicate-alert defect, which is why the
+    # raise is narrowed to total failure in the first place; this counter was
+    # the one place that could still smuggle a partial in as a total.
+    #
+    # So: nothing through -> False (a retry is a clean re-attempt, no
+    # duplication). Some through -> True, loudly, and the missing tail is
+    # LOST rather than duplicated. A single-chunk message is unaffected —
+    # sent==0 and failed==1 still returns False, which is the common case.
+    sent_chunks = 0
+    failed_chunks = 0
     for part in parts:
         try:
             url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
@@ -223,6 +239,7 @@ def send_telegram(message: str, chat_id: str = None) -> bool:
 
             if response.status_code == 200:
                 logger.info("Telegram message sent successfully")
+                sent_chunks += 1
             else:
                 # If Markdown parsing fails, retry without parse_mode
                 logger.warning(f"Telegram send failed with Markdown (status {response.status_code}), retrying as plain text")
@@ -230,18 +247,32 @@ def send_telegram(message: str, chat_id: str = None) -> bool:
                 response = requests.post(url, json=payload, timeout=10)
                 if response.status_code == 200:
                     logger.info("Telegram message sent successfully (plain text fallback)")
+                    sent_chunks += 1
                 else:
                     logger.error(f"Telegram send failed: {response.status_code} - {response.text}")
-                    all_sent = False
+                    failed_chunks += 1
 
             if len(parts) > 1:
                 time.sleep(0.3)
 
         except Exception as e:
             logger.error(f"Failed to send Telegram message: {e}")
-            all_sent = False
+            failed_chunks += 1
 
-    return all_sent
+    if failed_chunks == 0:
+        return True
+    if sent_chunks == 0:
+        # Nothing reached Telegram, so a retry re-sends nothing that landed.
+        return False
+    logger.error(
+        "Telegram PARTIAL delivery: %d of %d chunk(s) sent, %d failed. "
+        "Reporting SUCCESS deliberately — a retry redelivers the WHOLE "
+        "message and would re-send the %d chunk(s) that already arrived "
+        "(the 2026-11-11 duplicate-alert defect). The missing tail is LOST, "
+        "not retried; read this line, not the return value.",
+        sent_chunks, len(parts), failed_chunks, sent_chunks,
+    )
+    return True
 
 
 def send_email(to_email: str, subject: str, body_html: str, body_text: str) -> bool:

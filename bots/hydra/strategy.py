@@ -6834,6 +6834,29 @@ class HydraStrategy(MEICStrategy):
             if actual_close_cost is not None and quoted_mid is not None:
                 slippage = actual_close_cost - quoted_mid
 
+            # v22 (2026-12-17): how STALE that mid was. `quoted_mid` is
+            # `entry.{call,put}_spread_value`, a property derived from the
+            # per-leg prices the monitor loop last refreshed — NOT a
+            # close-time quote — so `slippage_on_close` blends execution
+            # quality with market movement since that sample. Measured on
+            # `bl` 2026-12-11: the column read 297.50, captured 15:46:40,
+            # four minutes before a 15:49:48 flatten that really cost ~$420.
+            #
+            # NOT re-quoted here on purpose: a fresh read at this point is
+            # taken AFTER our own fill, which is a different wrong number.
+            # Provenance makes the column interpretable (filter to fresh
+            # marks) and changes no decision — nothing reads this.
+            #
+            # None = never marked (no refresh ran for this entry), which is
+            # distinct from 0.0 = marked on this very tick.
+            mark_age = None
+            _marked_at = getattr(entry, "_marks_refreshed_at", None)
+            if _marked_at is not None:
+                try:
+                    mark_age = (now - _marked_at).total_seconds()
+                except (TypeError, AttributeError):
+                    mark_age = None
+
             # I-M2 (fixed 2026-07-14): net_pnl = credit - actual_close_cost whenever
             # the close cost is KNOWN. A resolved debit of 0.0 is a VALID worthless
             # close (the short expired / was bought back for ~nothing → full credit
@@ -6864,6 +6887,9 @@ class HydraStrategy(MEICStrategy):
                 "exit_reason": exit_reason,
                 "quoted_mid_at_stop": quoted_mid,
                 "slippage_on_close": slippage,
+                # v22: age of the mark above, in seconds. Read this BEFORE
+                # quoting any slippage_on_close figure.
+                "quoted_mid_age_seconds": mark_age,
                 "spx_move_since_entry": spx_move,
                 "minutes_held": minutes_held,
                 "cascade_gap_seconds": cascade_gap,
@@ -11106,10 +11132,18 @@ class HydraStrategy(MEICStrategy):
                         setattr(entry, f"{leg}_price", mid_price)
                         setattr(entry, f"{leg}_bid", bid)
                         setattr(entry, f"{leg}_ask", ask)
+                        # v22: when this entry's marks were last refreshed, so
+                        # `trade_stops.quoted_mid_age_seconds` can say how stale the
+                        # mark behind `quoted_mid_at_stop` was when a stop was recorded.
+                        entry._marks_refreshed_at = get_us_market_time()
 
             # Fall back to simulation for entries without UICs
             for entry in legacy_entries:
                 self._simulate_hydra_entry_prices(entry)
+                # v22: when this entry's marks were last refreshed, so
+                # `trade_stops.quoted_mid_age_seconds` can say how stale the
+                # mark behind `quoted_mid_at_stop` was when a stop was recorded.
+                entry._marks_refreshed_at = get_us_market_time()
             return
 
         # Live mode: collect UICs + targets (mirror of parent logic)
@@ -11152,6 +11186,10 @@ class HydraStrategy(MEICStrategy):
                 # Transient bid/ask — written to spread_snapshots each tick
                 setattr(entry, f"{leg}_bid", bid)
                 setattr(entry, f"{leg}_ask", ask)
+                # v22: when this entry's marks were last refreshed, so
+                # `trade_stops.quoted_mid_age_seconds` can say how stale the
+                # mark behind `quoted_mid_at_stop` was when a stop was recorded.
+                entry._marks_refreshed_at = get_us_market_time()
 
     def _simulate_hydra_entry_prices(self, entry: IronCondorEntry):
         """

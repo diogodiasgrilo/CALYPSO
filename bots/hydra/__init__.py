@@ -9,6 +9,62 @@ Account: paper only on this branch. Saxo Bank has been removed end-to-end
 — see Version History 2.0.0-rc.1 and `docs/migration/HYDRA_STANDALONE_REWRITE_PLAN.md`.
 
 
+### 2026-12-17 — **TWO REPORTING-INTEGRITY FIXES.** Neither changes a trading
+### decision; both stop a reader being misled by a number that looks exact.
+###
+### **1. `trade_stops.quoted_mid_age_seconds` (schema v22).**
+### `quoted_mid_at_stop` is `entry.{call,put}_spread_value` — a PROPERTY
+### derived from the per-leg prices the monitor loop last refreshed, NOT a
+### quote taken at close time. At an MKT-047 EOD flatten it can be minutes
+### old, so `slippage_on_close` silently blends execution quality with market
+### movement since that sample. Measured on `bl` 2026-12-11: the column read
+### **297.50, captured 15:46:40**, four minutes before a 15:49:48 flatten
+### whose real cross-the-spread cost was **~$420** — and 5 of its 6 legs
+### filled AT OR BETTER than our own marketable limit, so a reader taking the
+### column at face value concluded the opposite of what happened.
+###
+### Deliberately **provenance, not re-measurement**: re-quoting inside
+### `_record_stop` samples the book AFTER our own fill, which is a different
+### (and also wrong) number. Recording the age makes every row
+### INTERPRETABLE — filter to fresh marks — and changes nothing that decides.
+### `None` = never marked, distinct from `0.0` = marked this very tick (the
+### falsy-zero trap this file already records fixing twice).
+###
+### 🔑 **The first attempt was INERT and a test caught it.** The ALTER was
+### appended to `MIGRATION_V5_SQL`, which is gated on `current_version < 5` —
+### so every live database (all at v20/v21) would never have run it and the
+### column would have existed only on freshly-created DBs. It now has its own
+### `MIGRATION_V22_SQL` with a `current_version < 22` gate, and a test pins
+### that it is NOT in the v5 list. An ALTER in the wrong list is a fix that
+### looks deployed, which is this file's most-repeated defect class.
+###
+### **2. A PARTIAL Telegram chunk delivery no longer reports TOTAL failure**
+### (`cloud_functions/alert_processor/main.py`). `send_telegram` ANDed its
+### per-chunk results, so a long message whose first chunk sent and second
+### failed returned False. `process_alert` then raises `AlertDeliveryFailed`
+### when every REQUESTED channel failed, the push answers non-2xx, and
+### Pub/Sub redelivers — but **a retry cannot resume mid-message.** It
+### re-sends the WHOLE alert, including the chunk that already arrived: the
+### 2026-11-11 duplicate-alert defect, which is exactly why the raise was
+### narrowed to total failure in the first place. This counter was the one
+### remaining way a partial could be smuggled in as a total.
+###
+### Now: nothing through → False (a retry is a clean re-attempt, no
+### duplication); some through → True, with an ERROR line naming how many
+### chunks were lost. **The missing tail is LOST, not retried** — read that
+### line, not the return value. A single-chunk message is unaffected (sent=0,
+### failed=1 → False), which is the common case, so ordinary failed alerts
+### keep retrying exactly as before.
+###
+### ⚠️ `cloud_functions/` is **NOT** in the VM `git pull` deploy path — this
+### half needs its own `gcloud functions deploy`, with NO trigger flags, and
+### `deadLetterPolicy` + `eventTrigger.retryPolicy` re-read afterwards.
+###
+### Pinned by `tests/test_mark_age_and_telegram_chunks_2026_12_17.py` (16
+### tests, incl. real-SQLite fresh-create AND v21→v22 upgrade). Mutation-
+### verified three ways: the ALTER back in the v5 list fails 2, re-ANDing the
+### chunk results fails 2, removing the LIVE-path stamp fails 1.
+
 ### 2026-12-17 — 🔴 **A CANCELLED ORDER REPORTING `0/0 filled` WHILE NAMING
 ### `avgPrice: 3.30` STRANDED AN UNTRACKED NAKED SHORT ON THE LIVE SEAT FOR
 ### ~17 MINUTES.** ORDER-010-PRICE. Variant G, 2026-12-15, entry #2.
