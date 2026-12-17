@@ -34,7 +34,7 @@ Schema v10 (2026-06-12) adds: a first-class `date` column on spread_snapshots
 backfilled from the timestamp prefix, with an index — so per-day queries and
 per-day maintenance match every other table (date, entry_number).
 
-Current SCHEMA_VERSION = 21 (see the module constant; this docstring intro
+Current SCHEMA_VERSION = 22 (see the module constant; this docstring intro
 describes v10 as an example of the migration pattern, not the current version —
 see the dated comment blocks above each MIGRATION_V{N}_SQL for the full history).
 """
@@ -60,7 +60,7 @@ def _describe_exception(e: Exception) -> str:
 
 
 # Schema version this module expects/creates
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 
 # ============================================================================
 # Schema Migration SQL
@@ -101,6 +101,7 @@ MIGRATION_V5_SQL = [
     "ALTER TABLE trade_stops ADD COLUMN spx_move_since_entry REAL",
     "ALTER TABLE trade_stops ADD COLUMN minutes_held REAL",
     "ALTER TABLE trade_stops ADD COLUMN cascade_gap_seconds REAL",
+
 
     # daily_summaries: enrichment
     "ALTER TABLE daily_summaries ADD COLUMN overnight_gap REAL",
@@ -282,6 +283,32 @@ MIGRATION_V21_SQL = [
     # not know its failure count, and 0 would assert it was clean. NULL says
     # "not recorded", 0 says "recorded, and there were none".
     "ALTER TABLE daily_summaries ADD COLUMN entries_failed INTEGER",
+]
+
+# v22 (2026-12-17): `trade_stops.quoted_mid_age_seconds` — how STALE the mark
+# in `quoted_mid_at_stop` was when the stop was recorded.
+#
+# `quoted_mid_at_stop` is `entry.{call,put}_spread_value`, a property derived
+# from the per-leg prices the monitor loop last refreshed — NOT a quote taken
+# at close time. At an MKT-047 EOD flatten it can be minutes old, so
+# `slippage_on_close` silently blends execution quality with market movement
+# since that sample. Measured on `bl` 2026-12-11: the column read 297.50,
+# captured 15:46:40, four minutes before a 15:49:48 flatten whose real
+# cross-the-spread cost was ~$420.
+#
+# Deliberately provenance rather than a re-measurement: re-quoting inside
+# `_record_stop` samples the book AFTER our own fill, which is a different
+# (and also wrong) number. Recording the age makes every existing and future
+# row INTERPRETABLE — filter to fresh marks — without changing what is
+# measured or any trading decision.
+#
+# ⚠️ It lives in its OWN versioned list on purpose. The first attempt appended
+# it to MIGRATION_V5_SQL, which is gated on `current_version < 5` — so every
+# live database (all at v20/v21) would NEVER have run it and the column would
+# have existed only on freshly-created DBs. An ALTER in the wrong list is an
+# inert fix that looks deployed.
+MIGRATION_V22_SQL = [
+    "ALTER TABLE trade_stops ADD COLUMN quoted_mid_age_seconds REAL",
 ]
 
 MIGRATION_V18_SQL = [
@@ -678,6 +705,9 @@ class DataRecorder:
                 if current_version < 21:
                     # v21: failed-entry attempt count on daily_summaries
                     migration_sql += MIGRATION_V21_SQL
+                if current_version < 22:
+                    # v22: staleness of the mark behind quoted_mid_at_stop
+                    migration_sql += MIGRATION_V22_SQL
 
                 for sql in migration_sql:
                     try:
@@ -938,6 +968,8 @@ class DataRecorder:
                 # v5 new columns
                 "quoted_mid_at_stop", "slippage_on_close",
                 "spx_move_since_entry", "minutes_held", "cascade_gap_seconds",
+                # v22 staleness of the mark behind quoted_mid_at_stop
+                "quoted_mid_age_seconds",
                 # v8 contract count
                 "contracts",
                 # v11 exit-reason discriminator (stop_loss/take_profit/gex_breach)
